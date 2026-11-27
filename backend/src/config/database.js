@@ -8,6 +8,7 @@ const sequelize = new Sequelize(
     host: process.env.DB_HOST,
     port: Number(process.env.DB_PORT || 5432),
     dialect: 'postgres',
+    dialectOptions: { client_encoding: 'UTF8' },
     logging: false,
   },
 );

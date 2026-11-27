@@ -9,7 +9,7 @@ async function start() {
     await sequelize.authenticate();
     console.log('Conexão com PostgreSQL estabelecida.');
 
-    const server = app.listen(port, () => {
+    const server = app.listen(port, '127.0.0.1', () => {
       console.log(`Backend disponível em http://localhost:${port}`);
     });
 

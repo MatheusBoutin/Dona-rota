@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "nodemon server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "migrate": "node src/migrations/run.js",
+    "test": "node --test"
   },
   "dependencies": {
     "dotenv": "^16.6.1",
