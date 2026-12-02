@@ -1,20 +1,47 @@
-﻿<script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+<script setup>
+import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { tripsApi } from '../services/tripsApi.js';
 import { passengersApi as api } from '../services/passengersApi.js';
 import { layoutApi } from '../services/layoutApi.js';
 import BusFloor from '../components/BusFloor.vue';
+import PassengerPayments from '../components/PassengerPayments.vue';
+import { usePointerDrag } from '../composables/usePointerDrag.js';
+import { peopleApi } from '../services/peopleApi.js';
 const route = useRoute();
 const trip = ref(null), passengers = ref([]), loading = ref(true), busy = ref(false), error = ref(''), success = ref('');
 const selected = ref(null), editing = ref(false), moving = ref(false), target = ref(''), selectedPassengerId = ref(null);
 const seatStates = ref({});
-const form = reactive({ name: '', phone: '', emergencyName: '', emergencyPhone: '', amountDue: '0.00' });
+const form = reactive({ name: '', phone: '', emergencyName: '', emergencyPhone: '' });
+const documentFields = { cpf: '', rg: '', birthDate: '' };
+const documents = reactive({ ...documentFields });
+const documentsReady = ref(false), documentsLoading = ref(false), documentsError = ref('');
+let documentRequest;
+let savedDocuments;
+function clearDocuments() {
+  documentRequest = undefined;
+  savedDocuments = undefined;
+  documentsReady.value = false;
+  documentsLoading.value = false;
+  documentsError.value = '';
+  Object.assign(documents, documentFields);
+}
+const activeTab = ref('personal');
 const files = ref([]);
 const pendingPassengerId = ref(null);
+const picking = ref(false), peopleQuery = ref(''), candidates = ref([]), suggestions = ref([]), peopleLoading = ref(false);
+let peopleRequest;
+function resetPicker() {
+  peopleRequest = undefined;
+  picking.value = false;
+  peopleQuery.value = '';
+  candidates.value = [];
+  suggestions.value = [];
+  peopleLoading.value = false;
+}
 const layout = ref(null), moveNotice = ref(null), pendingSwap = ref(null);
 const dragTarget = ref(null), dragValidity = ref('');
-let gesture = null, ghost = null, scrollFrame = 0, floorTimer = 0, suppressClickUntil = 0, suppressedSeat = null;
+let floorTimer, hoverFloor;
 const activeFloor = ref(0);
 const floorName = floor => floor === 0 ? 'Piso inferior — Parte de baixo' : 'Piso superior — Parte de cima';
 const bySeat = computed(() => new Map(passengers.value.filter(person => person.seatNumber != null).map(person => [person.seatNumber, person])));
@@ -30,7 +57,7 @@ function showPassenger(passenger) {
   moving.value = false;
   choose(passenger.seatNumber);
   selectedPassengerId.value = passenger.id; editing.value = false;
-  for (const key of Object.keys(form)) form[key] = passenger[key] == null ? (key === 'amountDue' ? '0.00' : '') : String(passenger[key]);
+  for (const key of Object.keys(form)) form[key] = passenger[key] == null ? '' : String(passenger[key]);
   nextTick(() => document.getElementById('seat-details')?.scrollIntoView({ block: 'nearest' }));
 }
 async function load() {
@@ -49,15 +76,18 @@ async function load() {
 }
 onMounted(load);
 function choose(seat, event) {
-  if (event?.detail && seat === suppressedSeat && Date.now() < suppressClickUntil) return;
+  if (seatDrag.suppressClick(event, seat)) return;
   if (moving.value) { target.value = String(seat); nextTick(() => document.getElementById('seat-details')?.scrollIntoView({ block: 'nearest' })); return; }
   selectedPassengerId.value = null;
-  selected.value = seat; editing.value = !bySeat.value.has(seat) && !seatStates.value[seat]; error.value = ''; success.value = ''; files.value = []; pendingPassengerId.value = null;
+  clearDocuments();
+  activeTab.value = 'personal';
+  resetPicker();
+  selected.value = seat; editing.value = false; error.value = ''; success.value = ''; files.value = []; pendingPassengerId.value = null;
   const p = bySeat.value.get(seat);
-  for (const key of Object.keys(form)) form[key] = p?.[key] == null ? (key === 'amountDue' ? '0.00' : '') : String(p[key]);
+  for (const key of Object.keys(form)) form[key] = p?.[key] == null ? '' : String(p[key]);
   nextTick(() => document.getElementById('seat-details')?.scrollIntoView({ block: 'nearest' }));
 }
-function close() { selected.value = null; selectedPassengerId.value = null; editing.value = false; moving.value = false; files.value = []; pendingPassengerId.value = null; }
+function close() { clearDocuments(); resetPicker(); selected.value = null; selectedPassengerId.value = null; editing.value = false; moving.value = false; files.value = []; pendingPassengerId.value = null; }
 function selectFloor(floor) { activeFloor.value = floor; if (!moving.value) close(); }
 async function run(action, message) {
   if (busy.value) return false;
@@ -66,11 +96,71 @@ async function run(action, message) {
   catch (e) { error.value = e.message; await load(); error.value = e.message; return false; }
   finally { busy.value = false; }
 }
-async function save() {
-  const data = { ...form, amountDue: form.amountDue.replace(',', '.') };
+async function openDocuments() {
+  if (documentsReady.value || documentsLoading.value) return;
+  const id = person.value?.id ?? pendingPassengerId.value;
+  if (!id) { documentsReady.value = true; return; }
+  const request = Symbol();
+  documentRequest = request;
+  documentsLoading.value = true;
+  documentsError.value = '';
+  try {
+    const data = await api.documents(route.params.id, id);
+    if (documentRequest !== request) return;
+    for (const field of Object.keys(documents)) documents[field] = data[field] ?? '';
+    savedDocuments = { ...documents };
+    documentsReady.value = true;
+  } catch (cause) {
+    if (documentRequest === request) documentsError.value = cause.message;
+  } finally {
+    if (documentRequest === request) documentsLoading.value = false;
+  }
+}
+async function searchPeople() {
+  const request = Symbol();
+  peopleRequest = request;
+  peopleLoading.value = true;
+  error.value = '';
+  try {
+    const matches = await peopleApi.list(peopleQuery.value.trim());
+    if (peopleRequest === request) candidates.value = matches;
+  } catch (cause) { if (peopleRequest === request) error.value = cause.message; }
+  finally { if (peopleRequest === request) peopleLoading.value = false; }
+}
+function openPicker() {
+  picking.value = true;
+  searchPeople();
+}
+async function linkPerson(personId) {
+  const seat = selected.value;
+  if (await run(() => api.create(route.params.id, seat, { personId }), 'Passageiro vinculado.')) close();
+}
+async function save(confirmed = false) {
+  if (busy.value) return;
+  const data = { ...form };
   const existing = person.value;
+  if (documentsReady.value) {
+    for (const [field, value] of Object.entries(documents)) {
+      if (value !== (savedDocuments?.[field] ?? '')) data[field] = value;
+    }
+  }
+  if (!existing && !pendingPassengerId.value && !confirmed) {
+    const request = Symbol();
+    peopleRequest = request;
+    busy.value = true;
+    error.value = '';
+    try {
+      const matches = await peopleApi.suggestions({ name: data.name, phone: data.phone, ...(data.cpf ? { cpf: data.cpf } : {}) });
+      if (peopleRequest !== request) return;
+      suggestions.value = matches;
+      if (matches.length) return;
+    } catch (cause) { if (peopleRequest === request) error.value = cause.message; return; }
+    finally { busy.value = false; }
+  }
   const ok = await run(async () => {
-    const p = existing ? await api.update(route.params.id, existing.id, data) : pendingPassengerId.value ? await api.update(route.params.id, pendingPassengerId.value, data) : await api.create(route.params.id, selected.value, data);
+    const id = existing?.id ?? pendingPassengerId.value;
+    const p = id ? await api.update(route.params.id, id, data) : await api.create(route.params.id, selected.value, data);
+    savedDocuments = { ...documents };
     pendingPassengerId.value = p.id;
     for (const file of [...files.value]) {
       const encoded = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
@@ -115,81 +205,41 @@ async function confirmSwap() {
   if (swap) await commitMove(swap.passengerId, swap.destination, swap.otherId);
 }
 function cancelSwap() { pendingSwap.value = null; }
+const seatDrag = usePointerDrag({
+  ghostClass: 'seat-drag-ghost',
+  hitTest(hit, { fromSeat }) {
+    const floorButton = hit?.closest('[data-floor]');
+    const floor = floorButton == null ? null : Number(floorButton.dataset.floor);
+    if (floor != null && floor !== activeFloor.value) {
+      if (hoverFloor !== floor) {
+        clearTimeout(floorTimer);
+        hoverFloor = floor;
+        floorTimer = setTimeout(() => {
+          activeFloor.value = floor;
+          dragTarget.value = null;
+          dragValidity.value = '';
+        }, 350);
+      }
+    } else { clearTimeout(floorTimer); hoverFloor = null; }
+    const seatButton = hit?.closest('[data-seat-number]');
+    const number = seatButton == null ? null : Number(seatButton.dataset.seatNumber);
+    dragTarget.value = number;
+    dragValidity.value = number == null ? '' : number !== fromSeat && !seatStates.value[number] ? 'drag-valid' : 'drag-invalid';
+    return dragValidity.value === 'drag-valid' ? number : null;
+  },
+  drop: ({ passengerId }, destination) => requestMove(passengerId, destination),
+  clear() {
+    clearTimeout(floorTimer);
+    hoverFloor = null;
+    dragTarget.value = null;
+    dragValidity.value = '';
+  },
+});
 function onSeatPointerDown(number, event) {
-  if (gesture || busy.value || moving.value || !bySeat.value.has(number) || event.isPrimary === false || event.button !== 0) return;
-  gesture = { pointerId: event.pointerId, passengerId: bySeat.value.get(number).id, fromSeat: number, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false, source: event.target.closest('.bus-seat') };
-  // Keep receiving moves while the pointer crosses seats and the map scrolls.
-  if (document.documentElement.setPointerCapture && event.pointerId != null) {
-    try { document.documentElement.setPointerCapture(event.pointerId); } catch { /* Window listeners still handle this gesture. */ }
-  }
-  window.addEventListener('pointermove', onPointerMove, { passive: false });
-  window.addEventListener('pointerup', onPointerUp);
-  window.addEventListener('pointercancel', cancelDrag);
-  window.addEventListener('keydown', onDragKeydown);
+  const passenger = bySeat.value.get(number);
+  if (busy.value || moving.value || !passenger) return;
+  seatDrag.begin(event, event.target.closest('.bus-seat'), number, { passengerId: passenger.id, fromSeat: number });
 }
-function startDrag() {
-  gesture.active = true;
-  ghost = gesture.source.cloneNode(true);
-  ghost.classList.add('seat-drag-ghost');
-  ghost.setAttribute('aria-hidden', 'true');
-  ghost.style.position = 'fixed';
-  ghost.style.top = '0'; ghost.style.left = '0'; ghost.style.zIndex = '9999';
-  ghost.style.pointerEvents = 'none'; ghost.style.opacity = '.65'; ghost.style.cursor = 'grabbing';
-  ghost.style.width = `${gesture.source.getBoundingClientRect().width}px`;
-  ghost.style.height = `${gesture.source.getBoundingClientRect().height}px`;
-  document.body.appendChild(ghost);
-  scrollFrame = requestAnimationFrame(autoScroll);
-}
-function positionGhost(x, y) { if (ghost) ghost.style.transform = `translate(${x + 14}px, ${y + 14}px)`; }
-function updateDragTarget(x, y) {
-  if (!gesture?.active) return;
-  const hit = document.elementFromPoint(x, y);
-  const floorButton = hit?.closest('[data-floor]');
-  const floor = floorButton == null ? null : Number(floorButton.dataset.floor);
-  if (floor != null && floor !== activeFloor.value) {
-    if (gesture.hoverFloor !== floor) { clearTimeout(floorTimer); gesture.hoverFloor = floor; floorTimer = setTimeout(() => { if (gesture?.active) { activeFloor.value = floor; dragTarget.value = null; dragValidity.value = ''; } }, 350); }
-  } else { clearTimeout(floorTimer); gesture.hoverFloor = null; }
-  const seatButton = hit?.closest('[data-seat-number]');
-  const number = seatButton == null ? null : Number(seatButton.dataset.seatNumber);
-  dragTarget.value = number;
-  dragValidity.value = number == null ? '' : number !== gesture.fromSeat && !seatStates.value[number] ? 'drag-valid' : 'drag-invalid';
-}
-function onPointerMove(event) {
-  if (!gesture || event.pointerId !== gesture.pointerId) return;
-  gesture.x = event.clientX; gesture.y = event.clientY;
-  if (!gesture.active && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 8) startDrag();
-  if (gesture.active) { event.preventDefault(); positionGhost(event.clientX, event.clientY); updateDragTarget(event.clientX, event.clientY); }
-}
-function autoScroll() {
-  if (!gesture?.active) return;
-  const edge = 90, y = gesture.y;
-  const delta = y < edge ? -Math.min(18, (edge - y) / 4) : y > window.innerHeight - edge ? Math.min(18, (y - window.innerHeight + edge) / 4) : 0;
-  if (delta) { window.scrollBy(0, delta); updateDragTarget(gesture.x, gesture.y); }
-  scrollFrame = requestAnimationFrame(autoScroll);
-}
-function finishDrag() {
-  const current = gesture;
-  clearTimeout(floorTimer); cancelAnimationFrame(scrollFrame);
-  if (current?.pointerId != null && document.documentElement.hasPointerCapture?.(current.pointerId)) document.documentElement.releasePointerCapture(current.pointerId);
-  window.removeEventListener('pointermove', onPointerMove);
-  window.removeEventListener('pointerup', onPointerUp);
-  window.removeEventListener('pointercancel', cancelDrag);
-  window.removeEventListener('keydown', onDragKeydown);
-  ghost?.remove(); ghost = null; gesture = null;
-  dragTarget.value = null; dragValidity.value = '';
-  if (current?.active) { suppressedSeat = current.fromSeat; suppressClickUntil = Date.now() + 400; }
-  return current;
-}
-function onPointerUp(event) {
-  if (!gesture || event.pointerId !== gesture.pointerId) return;
-  updateDragTarget(event.clientX, event.clientY);
-  const destination = dragValidity.value === 'drag-valid' ? dragTarget.value : null;
-  const current = finishDrag();
-  if (current.active && destination != null) requestMove(current.passengerId, destination);
-}
-function cancelDrag() { finishDrag(); }
-function onDragKeydown(event) { if (event.key === 'Escape') cancelDrag(); }
-onBeforeUnmount(cancelDrag);
 async function changeState(status) { await run(() => api.setState(route.params.id, selected.value, status), `Poltrona ${status === 'free' ? 'liberada' : status === 'reserved' ? 'reservada' : 'bloqueada'}.`); }
 function pickFiles(event) {
   const chosen = Array.from(event.target.files || []);
@@ -202,6 +252,7 @@ async function undo() {
   await run(() => api.undo(route.params.id, notice.moveId), 'Movimento desfeito.');
   moveNotice.value = null;
 }
+async function refreshPassengers() { try { passengers.value = await api.list(route.params.id); } catch (cause) { error.value = cause.message; } }
 </script>
 <template>
 <main class="container">
@@ -219,24 +270,66 @@ async function undo() {
       <aside class="side-panel passenger-panel card" aria-label="Lista de passageiros"><h2>Passageiros</h2><p v-if="!listedPassengers.length">Nenhum passageiro cadastrado</p><ol v-else class="passenger-list"><li v-for="passenger in listedPassengers" :key="passenger.id"><button type="button" class="passenger-entry" :aria-current="selected === passenger.seatNumber ? 'true' : undefined" @click="showPassenger(passenger)"><span class="seat-number">{{ String(passenger.seatNumber).padStart(2, '0') }}</span><span aria-hidden="true">—</span><span>{{ passenger.name }}</span></button></li></ol></aside>
     </div>
   </template>
-  <section v-if="selected && !moving" id="seat-details" class="card seat-panel" aria-label="Dados do passageiro ou poltrona">
-    <div class="panel-heading"><h2>Poltrona {{ selected }}</h2><button type="button" class="button subtle" @click="close">Fechar</button></div>
-    <template v-if="person && !editing"><dl><dt>Passageiro</dt><dd>{{ person.name }}</dd><dt>Telefone</dt><dd>{{ person.phone }}</dd><dt>Contato de emergência</dt><dd>{{ person.emergencyName }} · {{ person.emergencyPhone }}</dd><dt>Falta pagar</dt><dd>R$ {{ Number(person.amountDue).toFixed(2).replace('.', ',') }}</dd></dl>
+  <div v-if="selected && !moving" class="passenger-backdrop" @click.self="close"><section id="seat-details" class="card seat-panel" role="dialog" aria-modal="true" aria-labelledby="passenger-title">
+    <div class="panel-heading"><h2 id="passenger-title">Poltrona {{ selected }}</h2><button type="button" class="button subtle" @click="close">Fechar</button></div>
+    <div v-if="person" class="passenger-tabs" role="tablist" aria-label="Detalhes do passageiro"><button type="button" role="tab" :aria-selected="activeTab === 'personal'" :class="{ active: activeTab === 'personal' }" @click="activeTab = 'personal'; editing = false; clearDocuments()">Dados pessoais</button><button type="button" role="tab" :aria-selected="activeTab === 'payments'" :class="{ active: activeTab === 'payments' }" @click="activeTab = 'payments'; editing = false; clearDocuments()">Pagamentos</button></div>
+    <PassengerPayments v-if="person && activeTab === 'payments'" :key="person.id" :trip-id="route.params.id" :passenger-id="person.id" @updated="refreshPassengers" />
+    <template v-else-if="person && !editing"><dl><dt>Passageiro</dt><dd>{{ person.name }}</dd><dt>Telefone</dt><dd>{{ person.phone }}</dd><dt>Contato de emergência</dt><dd>{{ person.emergencyName }} · {{ person.emergencyPhone }}</dd></dl>
       <h3>Fotos de documentos</h3><p v-if="!person.attachments.length">Nenhuma foto anexada.</p><ul><li v-for="file in person.attachments" :key="file.id"><a :href="api.attachmentUrl(route.params.id, person.id, file.id)" target="_blank" rel="noopener">Ver {{ file.filename }}</a> <button type="button" class="button danger-outline" :disabled="busy" @click="deleteAttachment(file)">Excluir foto</button></li></ul>
       <div class="actions"><button type="button" class="button primary" @click="editing = true">Editar passageiro</button><button type="button" class="button subtle" @click="moving = true; target = ''">Escolher poltrona</button><button type="button" class="button danger-outline" :disabled="busy" @click="remove">Remover passageiro</button></div>
     </template>
-    <div v-else-if="!editing && selected" class="actions"><button v-if="seatStates[selected]" type="button" class="button subtle" :disabled="busy" @click="changeState('free')">Liberar poltrona</button><template v-else><button type="button" class="button subtle" :disabled="busy" @click="changeState('reserved')">Reservar</button><button type="button" class="button subtle" :disabled="busy" @click="changeState('blocked')">Bloquear</button></template><button v-if="!seatStates[selected]" type="button" class="button primary" @click="editing = true">Cadastrar passageiro</button></div>
-    <form v-else @submit.prevent="save"><h3>{{ person ? 'Editar passageiro' : 'Cadastrar passageiro' }}</h3>
+    <section v-else-if="picking && !person" aria-label="Selecionar passageiro cadastrado">
+      <form @submit.prevent="searchPeople">
+        <label for="existing-person">Nome ou telefone</label><input id="existing-person" v-model="peopleQuery" type="search" maxlength="255" />
+        <div class="actions"><button type="submit" class="button primary" :disabled="peopleLoading || busy">Pesquisar</button><button type="button" class="button subtle" @click="resetPicker">Voltar</button></div>
+      </form>
+      <p v-if="peopleLoading" role="status">Carregando…</p>
+      <p v-else-if="!candidates.length">Nenhum cadastro encontrado.</p>
+      <ul v-else class="passenger-list"><li v-for="candidate in candidates" :key="candidate.id">
+        <button type="button" class="passenger-entry" :disabled="busy" @click="linkPerson(candidate.id)">{{ candidate.name }}<span v-if="candidate.phone"> · {{ candidate.phone }}</span></button>
+      </li></ul>
+    </section>
+    <div v-else-if="!person && !editing && selected" class="actions">
+      <button v-if="seatStates[selected]" type="button" class="button subtle" :disabled="busy" @click="changeState('free')">Liberar poltrona</button>
+      <template v-else>
+        <button type="button" class="button primary" :disabled="busy" @click="openPicker">Já cadastrado</button>
+        <button type="button" class="button subtle" :disabled="busy" @click="editing = true">Novo passageiro</button>
+        <button type="button" class="button subtle" :disabled="busy" @click="changeState('reserved')">Reservar</button>
+        <button type="button" class="button subtle" :disabled="busy" @click="changeState('blocked')">Bloquear</button>
+      </template>
+    </div>
+    <form v-else-if="activeTab === 'personal' || !person" @submit.prevent="save()" @input="suggestions = []"><h3>{{ person ? 'Editar passageiro' : 'Cadastrar passageiro' }}</h3>
       <label for="passenger-name">Nome do passageiro</label><input id="passenger-name" v-model="form.name" required maxlength="255" />
       <label for="passenger-phone">Telefone do passageiro</label><input id="passenger-phone" v-model="form.phone" type="tel" maxlength="30" />
       <label for="emergency-name">Nome do contato de emergência (não viajará)</label><input id="emergency-name" v-model="form.emergencyName" maxlength="255" />
       <label for="emergency-phone">Telefone do contato de emergência</label><input id="emergency-phone" v-model="form.emergencyPhone" type="tel" maxlength="30" />
-      <label for="amount-due">Valor que falta pagar (R$)</label><input id="amount-due" v-model="form.amountDue" required inputmode="decimal" />
+      <details @toggle="$event.target.open && openDocuments()">
+        <summary>Documentos (opcional)</summary>
+        <p v-if="documentsLoading" role="status">Carregando documentos…</p>
+        <template v-else-if="documentsError">
+          <p role="alert">{{ documentsError }}</p>
+          <button type="button" class="button subtle" @click="openDocuments">Tentar novamente</button>
+        </template>
+        <template v-else-if="documentsReady">
+          <label for="passenger-cpf">CPF</label><input id="passenger-cpf" v-model="documents.cpf" maxlength="14" />
+          <label for="passenger-rg">RG</label><input id="passenger-rg" v-model="documents.rg" maxlength="30" />
+          <label for="passenger-birth-date">Data de nascimento</label><input id="passenger-birth-date" v-model="documents.birthDate" type="date" />
+        </template>
+      </details>
       <label for="documents">Fotos de documentos (JPG, PNG ou WebP; até 5 MB cada)</label><input id="documents" type="file" accept="image/jpeg,image/png,image/webp" multiple @change="pickFiles" />
+      <section v-if="suggestions.length" aria-label="Possíveis cadastros duplicados">
+        <p role="status">Encontramos possíveis cadastros já existentes.</p>
+        <ul class="passenger-list"><li v-for="candidate in suggestions" :key="candidate.id">
+          <button type="button" class="passenger-entry" :disabled="busy" @click="linkPerson(candidate.id)">
+            Usar {{ candidate.name }}<span v-if="candidate.phone"> · {{ candidate.phone }}</span><span v-if="candidate.exactCpf"> · Mesmo CPF</span>
+          </button>
+        </li></ul>
+        <button v-if="!suggestions.some(candidate => candidate.exactCpf)" type="button" class="button subtle" :disabled="busy" @click="save(true)">Cadastrar mesmo assim</button>
+      </section>
       <ul><li v-for="(file, index) in files" :key="index">{{ file.name }} <button type="button" @click="files.splice(index, 1)">Retirar</button></li></ul>
-      <div class="actions"><button class="button primary" type="submit" :disabled="busy">{{ busy ? 'Salvando...' : 'Salvar passageiro' }}</button><button type="button" class="button subtle" @click="editing = false; !person && close()">Cancelar</button></div>
+      <div class="actions"><button class="button primary" type="submit" :disabled="busy || documentsLoading">{{ busy ? 'Salvando...' : 'Salvar passageiro' }}</button><button type="button" class="button subtle" @click="editing = false; clearDocuments(); !person && close()">Cancelar</button></div>
     </form>
-  </section>
+  </section></div>
   <section v-if="moving && person" id="seat-details" class="card seat-panel"><h2>Mover {{ person.name }}</h2><p>Escolha a poltrona no mapa ou digite o número.</p><label for="target-seat">Poltrona de destino</label><input id="target-seat" v-model="target" type="number" min="1" /><div class="actions"><button class="button primary" :disabled="busy" @click="move">{{ busy ? 'Movendo...' : 'Confirmar mudança' }}</button><button class="button subtle" @click="moving = false">Cancelar</button></div></section>
   <div v-if="pendingSwap" class="swap-backdrop" @click.self="cancelSwap"><section class="card swap-dialog" role="dialog" aria-modal="true" aria-labelledby="swap-title" @keydown.esc="cancelSwap"><h2 id="swap-title">Trocar passageiros?</h2><p>Trocar as poltronas de {{ pendingSwap.sourceName }} e {{ pendingSwap.otherName }}?</p><div class="actions"><button id="confirm-swap" type="button" class="button primary" :disabled="busy" @click="confirmSwap">Confirmar troca</button><button type="button" class="button subtle" @click="cancelSwap">Cancelar</button></div></section></div>
 </main>
@@ -250,4 +343,6 @@ async function undo() {
 @media(max-width:440px){.container{width:min(100% - 1rem,1680px)}.zoomed-map{min-width:370px}.zoom-controls .button{font-size:.85rem}.summary-panel{display:block}.summary-panel .legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}}
 .fixed-map{zoom:1.3;min-width:440px}.map-viewport{scrollbar-gutter:stable}.passenger-panel{padding:1.1rem}.passenger-list{margin:.65rem 0;padding:0;list-style:none}.passenger-list li{margin:.35rem 0;padding:.45rem .6rem;border:1px solid #e1e8dd;border-radius:.6rem;background:#f8faf7;cursor:grab}.passenger-entry{display:flex;align-items:baseline;gap:.45rem;width:100%;padding:.35rem 0;border:0;background:transparent;color:#194c36;text-align:left;font:inherit;cursor:pointer}.passenger-entry:hover,.passenger-entry[aria-current="true"]{text-decoration:underline}.passenger-entry:focus-visible{outline:3px solid #a85615;outline-offset:2px}.seat-number{font-weight:700;min-width:1.6rem}.map-heading{margin:0;text-align:center;font-size:1.25rem}.map-column{padding-top:1.1rem}
 .passenger-list li{cursor:default}.move-notice{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin:1rem 0;padding:.65rem .9rem;border:1px solid #b5d4bd;border-radius:.6rem;background:#eff8f0;color:#194c36}.move-notice button{border:0;background:transparent;color:inherit;font:inherit;font-weight:700;text-decoration:underline;cursor:pointer}.swap-backdrop{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;padding:1rem;background:#17271baa}.swap-dialog{width:min(100%,440px);padding:1.4rem}.swap-dialog h2{margin-top:0}
+.passenger-tabs{display:flex;gap:.5rem;margin:.6rem 0 1rem;border-bottom:1px solid #dce7dc}.passenger-tabs button{min-height:2.8rem;padding:.45rem .8rem;border:0;border-bottom:3px solid transparent;background:transparent;color:#194c36;font:inherit;font-weight:700;cursor:pointer}.passenger-tabs button.active{border-bottom-color:#237247}.passenger-tabs button:focus-visible{outline:3px solid #a85615}
+.passenger-backdrop{position:fixed;inset:0;z-index:9000;display:grid;place-items:center;padding:1rem;background:#17271baa}.passenger-backdrop .seat-panel{width:min(100%,760px);max-height:calc(100dvh - 2rem);overflow:auto;margin:0;padding:1.2rem}
 </style>

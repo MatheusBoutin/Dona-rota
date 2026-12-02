@@ -15,6 +15,7 @@ export const passengersApi = {
   undo: (id, moveId) => request(`${base(id)}/undo`, { method: 'POST', body: JSON.stringify({ moveId }) }),
   create: (id, seat, data) => request(`/${id}/seats/${seat}/passengers`, { method: 'POST', body: JSON.stringify(data) }),
   update: (id, passengerId, data) => request(`${base(id)}/${passengerId}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  documents: (id, passengerId) => request(`${base(id)}/${passengerId}/documents`, { cache: 'no-store' }),
   remove: (id, passengerId) => request(`${base(id)}/${passengerId}`, { method: 'DELETE' }),
   move: (id, passengerId, seatNumber, expectedOccupantId = null) => request(`${base(id)}/${passengerId}/move`, { method: 'POST', body: JSON.stringify({ seatNumber, expectedOccupantId }) }),
   addAttachment: (id, passengerId, file) => request(`${base(id)}/${passengerId}/attachments`, { method: 'POST', body: JSON.stringify(file) }),

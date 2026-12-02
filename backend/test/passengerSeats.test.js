@@ -5,7 +5,7 @@ import Trip from '../src/models/Trip.js';
 import Passenger from '../src/models/Passenger.js';
 import Attachment from '../src/models/PassengerAttachment.js';
 import { passengerService } from '../src/services/passengerService.js';
-const data = { name: 'Ana', phone: '11999999999', emergencyName: 'Maria', emergencyPhone: '11888888888', amountDue: '0' };
+const data = { name: 'Ana', phone: '11999999999', emergencyName: 'Maria', emergencyPhone: '11888888888' };
 function record(id, seatNumber) { return { id, tripId: 1, seatNumber, toJSON() { return { id: this.id, tripId: this.tripId, seatNumber: this.seatNumber }; }, async update(values) { Object.assign(this, values); return this; } }; }
 test('assento ocupado é rejeitado; movimento livre e troca mantêm posições', async () => {
   const originals = { transaction: sequelize.transaction, query: sequelize.query, trip: Trip.findByPk, one: Passenger.findOne, max: Passenger.max, create: Passenger.create, attachments: Attachment.findAll };

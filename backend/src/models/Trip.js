@@ -10,6 +10,7 @@ const Trip = sequelize.define('Trip', {
   lowerDeckSeats: { type: DataTypes.INTEGER, allowNull: true },
   upperDeckSeats: { type: DataTypes.INTEGER, allowNull: true },
   fundraisingGoal: { type: DataTypes.DECIMAL(12, 2), allowNull: true },
+  defaultPassengerAmount: { type: DataTypes.DECIMAL(12, 2), allowNull: true },
 }, { tableName: 'Trips', timestamps: true, paranoid: true });
 
 export default Trip;

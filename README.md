@@ -56,3 +56,9 @@ Os dados do passageiro incluem telefone, contato de emergência que não viajar�
 Execute `npm run migrate` no backend após atualizar o código. A migration `202611230001-create-passengers` cria `Passengers`, `PassengerAttachments` e índice único por viagem/assento. Backend e Vite escutam em `127.0.0.1` por padrão. Como não há autenticação, use apenas em desenvolvimento controlado; as fotos contêm dados sensíveis.
 
 Veja [a documentação técnica](docs/etapa-2.md) para rotas, validação e transações.
+
+## Relatórios
+
+Após atualizar o backend, execute `npm run migrate` para adicionar CPF, RG e data de nascimento como campos opcionais no formulário de passageiros.
+
+Em **Viagens → Detalhes da viagem → Relatórios**, escolha um cartão e visualize o PDF. A partir da prévia é possível baixar, abrir para impressão ou exportar em Excel. O mapa do ônibus está disponível em PDF.

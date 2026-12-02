@@ -1,8 +1,11 @@
-﻿import sequelize from '../config/database.js';
+import sequelize from '../config/database.js';
 import Trip from '../models/Trip.js';
 import Passenger from '../models/Passenger.js';
 import Attachment from '../models/PassengerAttachment.js';
+import Payment from '../models/Payment.js';
 import { AppError } from './tripService.js';
+import { contactFields, documentFields, validatePassenger, findPerson, createPerson, updatePerson, withPerson, personInclude, hasTripIdentity } from './personService.js';
+export { validatePassenger };
 
 const id = value => { if (!/^[1-9]\d*$/.test(String(value))) throw new AppError(400, 'INVALID_ID', 'Identificador inválido.'); return Number(value); };
 const fail = (code, message, status = 400) => { throw new AppError(status, code, message); };
@@ -12,7 +15,7 @@ async function tripOf(tripId, transaction) {
   return trip;
 }
 async function passengerOf(tripId, passengerId, transaction) {
-  const passenger = await Passenger.findOne({ where: { id: id(passengerId), tripId: id(tripId) }, transaction });
+  const passenger = await Passenger.findOne({ where: { id: id(passengerId), tripId: id(tripId) }, include: personInclude(contactFields), transaction });
   if (!passenger) fail('PASSENGER_NOT_FOUND', 'Passageiro não encontrado.', 404);
   return passenger;
 }
@@ -43,32 +46,20 @@ async function physicalSeat(tripId, number, capacity, transaction) {
   const [rows] = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId }, transaction });
   if (rows.length ? !rows[0].layout.items.some(item => item.type === 'seat' && item.number === number) : number > capacity) fail('INVALID_SEAT', 'Esta poltrona não existe no layout da viagem.');
 }
-export function validatePassenger(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) fail('VALIDATION_ERROR', 'Informe os dados do passageiro.');
-  const fields = ['name', 'phone', 'emergencyName', 'emergencyPhone', 'amountDue'];
-  if (Object.keys(input).some(key => !fields.includes(key))) fail('VALIDATION_ERROR', 'Há campos desconhecidos.');
-  const data = {};
-  for (const key of fields.slice(0, 4)) {
-    const value = input[key];
-    const limit = key.endsWith('Phone') || key === 'phone' ? 30 : 255;
-    if (key !== 'name' && (value == null || value === '')) { data[key] = null; continue; }
-    if (typeof value !== 'string' || !value.trim() || value.trim().length > limit) fail('VALIDATION_ERROR', `Confira o campo ${key}.`);
-    if (limit === 30 && !/^[+\d ()-]{7,30}$/.test(value.trim())) fail('VALIDATION_ERROR', 'Informe um telefone válido.');
-    data[key] = value.trim();
-  }
-  const amount = String(input.amountDue ?? '0');
-  if (!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount)) fail('VALIDATION_ERROR', 'Informe o valor em reais, sem sinal e com até duas casas decimais.');
-  data.amountDue = Number(amount).toFixed(2);
-  return data;
-}
-async function summary(passenger, transaction) {
+async function summary(passenger, transaction, person) {
   const attachments = await Attachment.findAll({ attributes: ['id', 'passengerId', 'filename', 'mimeType', 'createdAt'], where: { passengerId: passenger.id }, order: [['id', 'ASC']], transaction });
-  return { ...passenger.toJSON(), attachments };
+  const { cpf, rg, birthDate, roomId, lodgingOptOut, lodgingNotes, ...data } = withPerson(passenger);
+  return { ...data, ...(person ? Object.fromEntries(contactFields.map(field => [field, person[field]])) : {}), attachments };
 }
 export const passengerService = {
+  async documents(tripId, passengerId) {
+    const passenger = await passengerOf(tripId, passengerId);
+    const person = await findPerson(passenger.personId);
+    return Object.fromEntries(documentFields.map(field => [field, person[field]]));
+  },
   async list(tripId) {
     await tripOf(tripId);
-    const passengers = await Passenger.findAll({ where: { tripId: id(tripId) }, order: [['seatNumber', 'ASC']] });
+    const passengers = await Passenger.findAll({ where: { tripId: id(tripId) }, include: personInclude(contactFields), order: [['seatNumber', 'ASC']] });
     return Promise.all(passengers.map(p => summary(p)));
   },
   async states(tripId) {
@@ -95,20 +86,47 @@ export const passengerService = {
       const number = seat(seatNumber, trip.seatCapacity);
       await physicalSeat(trip.id, number, trip.seatCapacity, transaction);
       await requireAvailable(trip.id, number, transaction);
-      const data = validatePassenger(body);
       const occupied = await Passenger.findOne({ where: { tripId: trip.id, seatNumber: number }, transaction });
       if (occupied) fail('SEAT_OCCUPIED', 'Este assento já está ocupado.', 409);
-      const passenger = await Passenger.create({ tripId: trip.id, seatNumber: number, ...data }, { transaction });
-      return summary(passenger, transaction);
+      const linking = Object.hasOwn(body ?? {}, 'personId');
+      if (linking && Object.keys(body).length !== 1) fail('VALIDATION_ERROR', 'Selecione um cadastro existente.');
+      const identity = linking ? await findPerson(body.personId, transaction, true) : validatePassenger(body);
+      if (await hasTripIdentity(trip.id, identity, transaction)) fail('PERSON_ALREADY_IN_TRIP', 'Este passageiro já está vinculado à viagem.', 409);
+      const person = linking ? identity : await createPerson(identity, transaction);
+      const where = { tripId: trip.id, personId: person.id };
+      if (linking && await Passenger.findOne({ where, transaction })) {
+        fail('PERSON_ALREADY_IN_TRIP', 'Este passageiro já está vinculado à viagem.', 409);
+      }
+      const previous = linking && await Passenger.findOne({ where, paranoid: false, order: [['id', 'DESC']], transaction });
+      if (previous) {
+        await previous.update({ seatNumber: number }, { transaction });
+        await previous.restore({ transaction });
+        return summary(previous, transaction, person);
+      }
+      // Retain the existing participation columns as legacy snapshots.
+      const personal = Object.fromEntries([...contactFields, ...documentFields].map(field => [field, person[field]]));
+      const passenger = await Passenger.create({ ...where, seatNumber: number, agreedAmount: trip.defaultPassengerAmount, complimentary: false, ...personal }, { transaction });
+      return summary(passenger, transaction, person);
     });
   },
   async update(tripId, passengerId, body) {
-    const data = validatePassenger(body);
-    const passenger = await passengerOf(tripId, passengerId);
-    await passenger.update(data);
-    return summary(passenger);
+    return sequelize.transaction(async transaction => {
+      await lockTrip(tripId, transaction);
+      const passenger = await passengerOf(tripId, passengerId, transaction);
+      const person = await updatePerson(passenger.personId, body, transaction);
+      return summary(passenger, transaction, person);
+    });
   },
-  async remove(tripId, passengerId) { const passenger = await passengerOf(tripId, passengerId); await passenger.destroy(); },
+  async remove(tripId, passengerId) {
+    return sequelize.transaction(async transaction => {
+      await lockTrip(tripId, transaction);
+      const passenger = await passengerOf(tripId, passengerId, transaction);
+      await passenger.reload({ transaction, lock: transaction.LOCK.UPDATE });
+      if (await Payment.count({ where: { passengerId: passenger.id, canceledAt: null }, transaction })) fail('ACTIVE_PAYMENTS', 'Cancele os pagamentos ativos antes de excluir o passageiro.', 409);
+      if (passenger.roomId != null) await passenger.update({ roomId: null }, { transaction });
+      await passenger.destroy({ transaction });
+    });
+  },
   async move(tripId, passengerId, target, expectedOccupantId) {
     return sequelize.transaction(async transaction => {
       const trip = await lockTrip(tripId, transaction);

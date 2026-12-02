@@ -58,9 +58,9 @@ export function validateLayout(layout, capacity) {
   if (numbers.size !== capacity) bad(`O layout precisa conter exatamente ${capacity} poltronas.`);
   return { name: layout.name.trim(), floors: layout.floors, items: layout.items.map(item => ({ type: item.type, floor: item.floor, x: item.x, y: item.y, ...(item.type === 'seat' ? { number: item.number } : {}) })) };
 }
-async function trip(id) {
+async function trip(id, transaction) {
   if (!/^[1-9]\d*$/.test(String(id))) throw new AppError(400, 'INVALID_ID', 'Identificador inválido.');
-  const record = await Trip.findByPk(id);
+  const record = await Trip.findByPk(id, { transaction });
   if (!record) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
   return record;
 }
@@ -90,13 +90,14 @@ export const layoutService = {
     await this.save(tripId, validateLayout(layout, record.seatCapacity));
     return layout;
   },
-  async get(tripId) {
-    const record = await trip(tripId);
+  async get(tripId, { transaction, persist = true } = {}) {
+    const record = await trip(tripId, transaction);
     if (!record.seatCapacity) return null;
-    const rows = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT });
+    const rows = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT, transaction });
     if (rows[0]) return rows[0].layout;
     // Backfill existing trips on first access so later template edits cannot change them.
     const layout = generateLayout(record.seatCapacity, record.busType === 'double' ? 2 : 1, record.busType === 'double' && record.lowerDeckSeats != null ? [record.lowerDeckSeats, record.upperDeckSeats] : null);
+    if (!persist) return layout;
     await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW()) ON CONFLICT ("tripId") DO NOTHING', { replacements: { tripId: record.id, layout: JSON.stringify(layout) } });
     const saved = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT });
     return saved[0].layout;

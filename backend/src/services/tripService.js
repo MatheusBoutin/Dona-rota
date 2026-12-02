@@ -10,7 +10,7 @@ export class AppError extends Error {
   }
 }
 
-const fields = ['destination', 'travelDate', 'seatCapacity', 'fundraisingGoal', 'busType', 'lowerDeckSeats', 'upperDeckSeats'];
+const fields = ['destination', 'travelDate', 'seatCapacity', 'fundraisingGoal', 'defaultPassengerAmount', 'busType', 'lowerDeckSeats', 'upperDeckSeats'];
 export function validateTrip(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new AppError(400, 'VALIDATION_ERROR', 'Informe os dados da viagem.');
   const errors = {};
@@ -35,10 +35,11 @@ export function validateTrip(input) {
     } else if (key === 'lowerDeckSeats' || key === 'upperDeckSeats') {
       if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 68) errors[key] = 'Informe uma quantidade inteira de poltronas.';
       else data[key] = value;
-    } else if (key === 'fundraisingGoal') {
+    } else if (key === 'fundraisingGoal' || key === 'defaultPassengerAmount') {
       const amount = String(value);
       if ((typeof value !== 'number' && typeof value !== 'string') || !/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount) || Number(amount) > 9999999999.99) errors[key] = 'Informe um valor não negativo com até duas casas decimais.';
-      else data[key] = Number(amount).toFixed(2);
+      else if (key === 'defaultPassengerAmount' && /^0(?:\.0{1,2})?$/.test(amount)) errors[key] = 'Informe um valor maior que zero.';
+      else { const [whole, fraction = ''] = amount.split('.'); data[key] = `${whole}.${fraction.padEnd(2, '0')}`; }
     }
   }
   if (data.busType === 'double' && data.seatCapacity != null && data.lowerDeckSeats != null && data.upperDeckSeats != null && data.lowerDeckSeats + data.upperDeckSeats !== data.seatCapacity) errors.deckSeats = 'A soma dos pisos deve ser igual à capacidade total.';
@@ -99,5 +100,13 @@ export const tripService = {
       return trip.update(data, { transaction });
     });
   },
-  async remove(id) { const trip = await find(id); await trip.destroy(); },
+  async remove(id) {
+    return sequelize.transaction(async transaction => {
+      const trip = await Trip.findByPk(validId(id), { transaction, lock: transaction.LOCK.UPDATE });
+      if (!trip) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
+      const [rows] = await sequelize.query('SELECT 1 FROM "Payments" p JOIN "Passengers" passenger ON passenger.id = p."passengerId" WHERE passenger."tripId" = :tripId AND p."canceledAt" IS NULL LIMIT 1', { replacements: { tripId: trip.id }, transaction });
+      if (rows.length) throw new AppError(409, 'ACTIVE_PAYMENTS', 'Cancele os pagamentos ativos antes de excluir a viagem.');
+      await trip.destroy({ transaction });
+    });
+  },
 };

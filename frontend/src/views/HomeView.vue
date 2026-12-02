@@ -14,5 +14,6 @@ onMounted(load);
       <div v-if="trips.length" class="action-grid"><RouterLink class="card action-card" to="/nova-viagem"><span class="action-icon" aria-hidden="true">＋</span><h2>Criar nova viagem</h2><p>Vamos planejar outra viagem?</p></RouterLink><RouterLink class="card action-card" to="/viagens"><span class="action-icon" aria-hidden="true">▤</span><h2>Minhas viagens</h2><p>Veja e organize suas viagens cadastradas.</p></RouterLink></div>
       <TripForm v-else :saving="saving" @submit="create" />
     </template>
+    <div class="actions"><RouterLink class="button subtle" to="/passageiros">Passageiros</RouterLink></div>
   </main>
 </template>

@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { tripController } from '../controllers/tripController.js';
 import { passengerController as passenger } from '../controllers/passengerController.js';
+import { financeController as finance } from '../controllers/financeController.js';
 import { layoutService } from '../services/layoutService.js';
+import { exportReport } from '../controllers/reportController.js';
+import { lodgingController as lodging } from '../controllers/lodgingController.js';
+import { expenseController as expense } from '../controllers/expenseController.js';
+import { personController as people } from '../controllers/personController.js';
 
 const router = Router();
 
@@ -9,6 +14,9 @@ router.get('/api/health', (_request, response) => {
   response.json({ status: 'ok', message: 'Backend funcionando' });
 });
 router.route('/api/trips').get(tripController.list).post(tripController.create);
+router.get('/api/people', people.list);
+router.post('/api/people/suggestions', people.suggestions);
+router.route('/api/people/:personId').get(people.get).patch(people.update);
 router.route('/api/trips/:id').get(tripController.get).patch(tripController.update).delete(tripController.remove);
 router.get('/api/trips/:id/bus-layout', async (req, res, next) => { try { res.json(await layoutService.get(req.params.id)); } catch (error) { next(error); } });
 router.put('/api/trips/:id/bus-layout', async (req, res, next) => { try { res.json(await layoutService.save(req.params.id, req.body)); } catch (error) { next(error); } });
@@ -21,7 +29,21 @@ router.get('/api/trips/:tripId/seat-states', passenger.states);
 router.put('/api/trips/:tripId/seats/:seatNumber/state', passenger.setState);
 router.post('/api/trips/:tripId/seats/:seatNumber/passengers', passenger.create);
 router.route('/api/trips/:tripId/passengers/:passengerId').patch(passenger.update).delete(passenger.remove);
+router.get('/api/trips/:tripId/passengers/:passengerId/documents', passenger.documents);
+router.get('/api/trips/:tripId/reports/:type/:format', exportReport);
+router.route('/api/trips/:tripId/expenses').get(expense.get).post(expense.create);
+router.route('/api/trips/:tripId/expenses/:expenseId').put(expense.update).delete(expense.remove);
+router.post('/api/trips/:tripId/expenses/:expenseId/payments', expense.pay);
+router.get('/api/trips/:tripId/lodging', lodging.get);
+router.post('/api/trips/:tripId/lodging/rooms', lodging.createRoom);
+router.route('/api/trips/:tripId/lodging/rooms/:roomId').put(lodging.updateRoom).delete(lodging.deleteRoom);
+router.patch('/api/trips/:tripId/lodging/passengers/:passengerId', lodging.updatePreferences);
+router.put('/api/trips/:tripId/lodging/passengers/:passengerId/room', lodging.move);
 router.post('/api/trips/:tripId/passengers/:passengerId/move', passenger.move);
+router.get('/api/trips/:tripId/passengers/:passengerId/finance', finance.get);
+router.put('/api/trips/:tripId/passengers/:passengerId/finance', finance.setTerms);
+router.post('/api/trips/:tripId/passengers/:passengerId/payments', finance.register);
+router.post('/api/trips/:tripId/passengers/:passengerId/payments/:paymentId/cancel', finance.cancel);
 router.post('/api/trips/:tripId/passengers/:passengerId/attachments', passenger.addAttachment);
 router.route('/api/trips/:tripId/passengers/:passengerId/attachments/:attachmentId').get(passenger.getAttachment).delete(passenger.removeAttachment);
 

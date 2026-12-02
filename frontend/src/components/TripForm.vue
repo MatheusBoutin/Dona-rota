@@ -2,7 +2,7 @@
 import { reactive, watch } from 'vue';
 const props = defineProps({ trip: { type: Object, default: null }, saving: Boolean, mode: { type: String, default: 'create' } });
 const emit = defineEmits(['submit', 'cancel', 'dirty']);
-const form = reactive({ destination: '', travelDate: '', seatCapacity: '', fundraisingGoal: '', busType: 'single' });
+const form = reactive({ destination: '', travelDate: '', seatCapacity: '', defaultPassengerAmount: '', fundraisingGoal: '', busType: 'single' });
 const errors = reactive({});
 watch(() => props.trip, (trip) => {
   for (const key of Object.keys(form)) form[key] = trip?.[key] == null ? (key === 'busType' ? 'single' : '') : String(trip[key]);
@@ -19,10 +19,12 @@ function submit() {
     busType: form.busType,
     lowerDeckSeats: form.busType === 'double' && form.seatCapacity !== '' ? Math.ceil(Number(form.seatCapacity) / 2) : null,
     upperDeckSeats: form.busType === 'double' && form.seatCapacity !== '' ? Math.floor(Number(form.seatCapacity) / 2) : null,
+    defaultPassengerAmount: form.defaultPassengerAmount === '' ? null : form.defaultPassengerAmount.replace(',', '.'),
     fundraisingGoal: form.fundraisingGoal === '' ? null : form.fundraisingGoal.replace(',', '.'),
   };
   if (data.seatCapacity !== null && (!Number.isSafeInteger(data.seatCapacity) || data.seatCapacity < 40 || data.seatCapacity > 68)) errors.seatCapacity = 'Informe entre 40 e 68 poltronas.';
   if (data.fundraisingGoal !== null && !/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(data.fundraisingGoal)) errors.fundraisingGoal = 'Informe um valor com até duas casas decimais.';
+  if (data.defaultPassengerAmount !== null && (!/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(data.defaultPassengerAmount) || Number(data.defaultPassengerAmount) === 0)) errors.defaultPassengerAmount = 'Informe um valor maior que zero.';
   if (Object.keys(errors).length) return;
   emit('submit', data);
 }
@@ -42,7 +44,10 @@ function submit() {
     <input id="seatCapacity" v-model="form.seatCapacity" type="number" min="40" max="68" step="1" inputmode="numeric" :aria-invalid="!!errors.seatCapacity" :aria-describedby="errors.seatCapacity ? 'seat-error' : undefined" />
     <p v-if="errors.seatCapacity" id="seat-error" class="field-error">{{ errors.seatCapacity }}</p>
     <fieldset class="bus-choice"><legend>Tipo de ônibus</legend><div class="bus-options"><label v-for="option in [{ value: 'single', title: '1 andar' }, { value: 'double', title: '2 andares' }]" :key="option.value" class="bus-card" :class="{ chosen: form.busType === option.value }"><input v-model="form.busType" type="radio" name="busType" :value="option.value" /><span class="bus-picture" :class="option.value" aria-hidden="true"><span class="bus-windows"></span><span v-if="option.value === 'double'" class="bus-windows"></span><span class="bus-wheels"></span></span><strong>{{ option.title }}</strong></label></div></fieldset>
-    <label for="fundraisingGoal">Quanto precisamos arrecadar?</label>
+    <label for="defaultPassengerAmount">Valor padrão por passageiro (R$)</label>
+    <input id="defaultPassengerAmount" v-model="form.defaultPassengerAmount" type="text" inputmode="decimal" placeholder="Opcional" :aria-invalid="!!errors.defaultPassengerAmount" :aria-describedby="errors.defaultPassengerAmount ? 'default-amount-error' : undefined" />
+    <p v-if="errors.defaultPassengerAmount" id="default-amount-error" class="field-error" role="alert">{{ errors.defaultPassengerAmount }}</p>
+    <label for="fundraisingGoal">Meta de arrecadação (R$)</label>
     <div class="money-input"><span aria-hidden="true">R$</span><input id="fundraisingGoal" v-model="form.fundraisingGoal" type="text" inputmode="decimal" placeholder="0,00" :aria-invalid="!!errors.fundraisingGoal" :aria-describedby="errors.fundraisingGoal ? 'goal-error' : undefined" /></div>
     <p v-if="errors.fundraisingGoal" id="goal-error" class="field-error">{{ errors.fundraisingGoal }}</p>
     <div class="actions"><button class="button primary" type="submit" :disabled="saving">{{ saving ? 'Salvando...' : mode === 'create' ? 'Criar minha viagem' : 'Salvar alterações' }}</button><button v-if="mode === 'edit'" class="button subtle" type="button" :disabled="saving" @click="emit('cancel')">Cancelar</button></div>
