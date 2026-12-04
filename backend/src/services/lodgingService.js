@@ -3,7 +3,7 @@ import sequelize from '../config/database.js';
 import Passenger from '../models/Passenger.js';
 import Room from '../models/Room.js';
 import Trip from '../models/Trip.js';
-import { AppError } from './tripService.js';
+import { AppError, requireOpenTrip } from './tripService.js';
 import { loadCategoryFinance } from './financeService.js';
 import { personInclude, withPerson } from './personService.js';
 
@@ -72,7 +72,7 @@ export async function readLodging(tripId, transaction, includeNotes = true) {
 
 async function snapshot(trip, transaction) {
   return {
-    trip: { id: trip.id, destination: trip.destination, travelDate: trip.travelDate },
+    trip: { id: trip.id, destination: trip.destination, travelDate: trip.travelDate, closedAt: trip.closedAt },
     ...await readLodging(trip.id, transaction),
   };
 }
@@ -81,6 +81,7 @@ async function snapshot(trip, transaction) {
 function mutate(tripId, update) {
   return sequelize.transaction(async transaction => {
     const trip = await findTrip(tripId, transaction, true);
+    requireOpenTrip(trip);
     await update(trip.id, transaction);
     return snapshot(trip, transaction);
   });
@@ -123,22 +124,22 @@ export const lodgingService = {
     }
     const confirmation = input.confirmation;
     if (confirmation !== undefined) {
-      if (data.lodgingOptOut !== true) invalid('Confirmação inválida para essa ação.');
+      if (data.lodgingOptOut === undefined) invalid('Confirmação inválida para essa ação.');
       inputFields(confirmation, ['roomId', 'agreedAmount', 'totalPaid']);
     }
     return mutate(tripId, async (tripId, transaction) => {
       const passenger = await findPassenger(tripId, passengerId, transaction);
-      if (data.lodgingOptOut && !passenger.lodgingOptOut) {
+      if (data.lodgingOptOut !== undefined && data.lodgingOptOut !== passenger.lodgingOptOut) {
         const hotel = await loadCategoryFinance(passenger, transaction, 'hotel');
         if (confirmation) {
           if (confirmation.roomId !== passenger.roomId || confirmation.agreedAmount !== hotel.agreedAmount || confirmation.totalPaid !== hotel.totalPaid) {
             conflict('O quarto ou os valores de hotel mudaram. Abra a ação novamente para conferir.');
           }
-        } else if (passenger.roomId != null || hotel.agreedAmount != null || hotel.totalPaid !== '0.00') {
+        } else if (hotel.totalPaid !== '0.00' ||
+          (data.lodgingOptOut ? passenger.roomId != null || hotel.agreedAmount != null : hotel.referenceAmount != null)) {
           conflict('Confirme a liberação da vaga ou o ajuste dos valores de hotel.');
         }
-        data.roomId = null;
-        data.hotelAmount = hotel.totalPaid === '0.00' ? null : hotel.totalPaid;
+        if (data.lodgingOptOut) data.roomId = null;
       }
       await passenger.update(data, { transaction });
     });

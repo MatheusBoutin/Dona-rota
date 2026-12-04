@@ -29,7 +29,7 @@ describe('Hospedagem', () => {
   const button = label => view.findAll('button').find(item => item.text() === label);
   async function mountState(snapshot) {
     lodgingApi.get.mockResolvedValue(snapshot);
-    view = mount(LodgingView, { attachTo: document.body, global: { stubs: ['RouterLink', 'PassengerPayments'] } });
+    view = mount(LodgingView, { attachTo: document.body, global: { stubs: ['RouterLink'] } });
     await flushPromises();
   }
   beforeEach(async () => {

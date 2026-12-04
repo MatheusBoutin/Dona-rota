@@ -1,6 +1,6 @@
 import sequelize from '../config/database.js';
 import { QueryTypes } from 'sequelize';
-import { AppError } from './tripService.js';
+import { AppError, requireOpenTrip } from './tripService.js';
 import Trip from '../models/Trip.js';
 import Passenger from '../models/Passenger.js';
 
@@ -25,21 +25,20 @@ export function doubleDecker64() {
   }
   return { name: 'Double Decker 64 poltronas — croqui', floors: 2, items };
 }
-export function generateLayout(capacity, floors = 1, deckCounts = null) {
+function mapSeats(numbers) {
+  const columns = [0, 1, 3, 4];
+  const items = numbers.map((number, index) => ({ type: 'seat', floor: 0, x: columns[index % columns.length], y: Math.floor(index / columns.length), number }));
+  return { name: "Layout genérico de " + numbers.length + " poltronas", floors: 1, items };
+}
+export function generateLayout(capacity) {
   if (!Number.isSafeInteger(capacity) || capacity < 40 || capacity > 68) bad('Informe entre 40 e 68 poltronas.');
-  if (![1, 2].includes(floors)) bad('Escolha um ou dois pisos.');
-  const counts = deckCounts || (floors === 1 ? [capacity] : [Math.ceil(capacity / 2), Math.floor(capacity / 2)]);
-  if (counts.length !== floors || counts.some(count => !Number.isSafeInteger(count) || count < 1) || counts.reduce((sum, count) => sum + count, 0) !== capacity) bad('Confira a quantidade de poltronas por piso.');
-  const items = [];
-  let number = 1;
-  counts.forEach((count, floor) => {
-    for (let index = 0; index < count; index++) {
-      const row = Math.floor(index / 4);
-      const x = [0, 1, 3, 4][index % 4];
-      items.push({ type: 'seat', floor, x, y: row, number: number++ });
-    }
-  });
-  return { name: `Layout genérico de ${capacity} poltronas`, floors, items };
+  return mapSeats(Array.from({ length: capacity }, (_, index) => index + 1));
+}
+export function singleBusLayout(layout) {
+  if (!layout || layout.floors === 1) return layout;
+  // Seat numbers are the persisted links to passengers and seat states.
+  const numbers = layout.items.filter(item => item.type === 'seat').map(item => item.number).sort((a, b) => a - b);
+  return mapSeats(numbers);
 }
 export function validateLayout(layout, capacity) {
   if (!Number.isSafeInteger(capacity) || capacity < 40 || capacity > 68) bad('Informe entre 40 e 68 poltronas.');
@@ -58,9 +57,9 @@ export function validateLayout(layout, capacity) {
   if (numbers.size !== capacity) bad(`O layout precisa conter exatamente ${capacity} poltronas.`);
   return { name: layout.name.trim(), floors: layout.floors, items: layout.items.map(item => ({ type: item.type, floor: item.floor, x: item.x, y: item.y, ...(item.type === 'seat' ? { number: item.number } : {}) })) };
 }
-async function trip(id, transaction) {
+async function trip(id, transaction, lock = false) {
   if (!/^[1-9]\d*$/.test(String(id))) throw new AppError(400, 'INVALID_ID', 'Identificador inválido.');
-  const record = await Trip.findByPk(id, { transaction });
+  const record = await Trip.findByPk(id, { transaction, ...(lock ? { lock: transaction.LOCK.UPDATE } : {}) });
   if (!record) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
   return record;
 }
@@ -70,10 +69,11 @@ export const layoutService = {
     return rows;
   },
   async saveTemplate(tripId, name) {
-    const record = await trip(tripId);
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) bad('Informe um nome para o modelo.');
-    const layout = validateLayout(await this.get(tripId), record.seatCapacity);
     return sequelize.transaction(async transaction => {
+      const record = await trip(tripId, transaction, true);
+      requireOpenTrip(record);
+      const layout = validateLayout(await this.get(tripId, { transaction }), record.seatCapacity);
       const [rows] = await sequelize.query('INSERT INTO "BusTemplates" (name, floors, "createdAt", "updatedAt") VALUES (:name, :floors, NOW(), NOW()) RETURNING id', { replacements: { name: name.trim(), floors: layout.floors }, transaction });
       const id = rows[0].id;
       for (const item of layout.items) await sequelize.query('INSERT INTO "BusTemplateItems" ("templateId", type, floor, x, y, number, "createdAt", "updatedAt") VALUES (:id, :type, :floor, :x, :y, :number, NOW(), NOW())', { replacements: { id, type: item.type, floor: item.floor, x: item.x, y: item.y, number: item.number ?? null }, transaction });
@@ -81,42 +81,40 @@ export const layoutService = {
     });
   },
   async applyTemplate(tripId, templateId) {
-    const record = await trip(tripId);
     if (!/^[1-9]\d*$/.test(String(templateId))) bad('Modelo inválido.');
     const [templates] = await sequelize.query('SELECT name, floors FROM "BusTemplates" WHERE id = :id', { replacements: { id: templateId } });
     if (!templates.length) throw new AppError(404, 'TEMPLATE_NOT_FOUND', 'Modelo não encontrado.');
     const [rows] = await sequelize.query('SELECT type, floor, x, y, number FROM "BusTemplateItems" WHERE "templateId" = :id ORDER BY id', { replacements: { id: templateId } });
     const layout = { name: templates[0].name, floors: templates[0].floors, items: rows.map(({ type, floor, x, y, number }) => ({ type, floor, x, y, ...(type === 'seat' ? { number } : {}) })) };
-    await this.save(tripId, validateLayout(layout, record.seatCapacity));
-    return layout;
+    return this.save(tripId, layout);
   },
   async get(tripId, { transaction, persist = true } = {}) {
-    const record = await trip(tripId, transaction);
+    if (persist && !transaction) return sequelize.transaction(tx => this.get(tripId, { transaction: tx }));
+    const record = await trip(tripId, transaction, persist);
     if (!record.seatCapacity) return null;
     const rows = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT, transaction });
-    if (rows[0]) return rows[0].layout;
+    if (rows[0]) return singleBusLayout(rows[0].layout);
     // Backfill existing trips on first access so later template edits cannot change them.
-    const layout = generateLayout(record.seatCapacity, record.busType === 'double' ? 2 : 1, record.busType === 'double' && record.lowerDeckSeats != null ? [record.lowerDeckSeats, record.upperDeckSeats] : null);
-    if (!persist) return layout;
-    await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW()) ON CONFLICT ("tripId") DO NOTHING', { replacements: { tripId: record.id, layout: JSON.stringify(layout) } });
-    const saved = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT });
-    return saved[0].layout;
+    const layout = generateLayout(record.seatCapacity);
+    if (!persist || record.closedAt) return layout;
+    await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW()) ON CONFLICT ("tripId") DO NOTHING', { replacements: { tripId: record.id, layout: JSON.stringify(layout) }, transaction });
+    const saved = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, type: QueryTypes.SELECT, transaction });
+    return singleBusLayout(saved[0].layout);
   },
   async save(tripId, input) {
-    const record = await trip(tripId);
-    if (!record.seatCapacity) bad('Defina a capacidade da viagem antes de configurar o ônibus.');
-    const layout = validateLayout(input, record.seatCapacity);
-    const occupied = await Passenger.findAll({ attributes: ['seatNumber'], where: { tripId: record.id } });
-    const seats = new Set(layout.items.filter(item => item.type === 'seat').map(item => item.number));
-    if (occupied.some(person => person.seatNumber != null && !seats.has(person.seatNumber))) throw new AppError(409, 'SEAT_IN_USE', 'O layout remove uma poltrona ocupada. Mova o passageiro antes de salvar.');
-    const [states] = await sequelize.query('SELECT "seatNumber" FROM "SeatStates" WHERE "tripId" = :tripId', { replacements: { tripId: record.id } });
-    if (states.some(state => !seats.has(state.seatNumber))) throw new AppError(409, 'SEAT_IN_USE', 'O layout remove uma poltrona reservada ou bloqueada. Libere-a antes de salvar.');
-    const lowerDeckSeats = layout.items.filter(item => item.type === 'seat' && item.floor === 0).length;
-    const upperDeckSeats = layout.items.filter(item => item.type === 'seat' && item.floor === 1).length;
-    await sequelize.transaction(async transaction => {
-      await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW()) ON CONFLICT ("tripId") DO UPDATE SET layout = EXCLUDED.layout, "updatedAt" = NOW()', { replacements: { tripId: record.id, layout: JSON.stringify(layout) }, transaction });
-      await record.update({ busType: layout.floors === 2 ? 'double' : 'single', lowerDeckSeats: layout.floors === 2 ? lowerDeckSeats : null, upperDeckSeats: layout.floors === 2 ? upperDeckSeats : null }, { transaction });
+    return sequelize.transaction(async transaction => {
+      const record = await trip(tripId, transaction, true);
+      requireOpenTrip(record);
+      if (!record.seatCapacity) bad('Defina a capacidade da viagem antes de configurar o ônibus.');
+      const layout = singleBusLayout(validateLayout(input, record.seatCapacity));
+      const occupied = await Passenger.findAll({ attributes: ['seatNumber'], where: { tripId: record.id }, transaction });
+      const seats = new Set(layout.items.filter(item => item.type === 'seat').map(item => item.number));
+      if (occupied.some(person => person.seatNumber != null && !seats.has(person.seatNumber))) throw new AppError(409, 'SEAT_IN_USE', 'O layout remove uma poltrona ocupada. Mova o passageiro antes de salvar.');
+      const [states] = await sequelize.query('SELECT "seatNumber" FROM "SeatStates" WHERE "tripId" = :tripId', { replacements: { tripId: record.id }, transaction });
+      if (states.some(state => !seats.has(state.seatNumber))) throw new AppError(409, 'SEAT_IN_USE', 'O layout remove uma poltrona reservada ou bloqueada. Libere-a antes de salvar.');
+      await this.get(tripId, { transaction });
+      await sequelize.query('UPDATE "TripBusLayouts" SET layout = CAST(:layout AS jsonb), "updatedAt" = NOW() WHERE "tripId" = :tripId', { replacements: { tripId: record.id, layout: JSON.stringify(layout) }, transaction });
+      return layout;
     });
-    return layout;
   },
 };

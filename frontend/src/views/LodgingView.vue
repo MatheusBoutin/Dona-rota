@@ -5,7 +5,6 @@ import { lodgingApi as api } from '../services/lodgingApi.js';
 import { financeApi } from '../services/financeApi.js';
 import { usePointerDrag } from '../composables/usePointerDrag.js';
 import LodgingBed from '../components/LodgingBed.vue';
-import PassengerPayments from '../components/PassengerPayments.vue';
 
 const route = useRoute();
 const id = route.params.id;
@@ -113,7 +112,7 @@ async function setHotelUse(person, lodgingOptOut, confirmation) {
     if (panel.value) close();
   }
 }
-async function requestOptOut(person) {
+async function requestHotelUse(person, optOut = true) {
   if (busy.value) return;
   busy.value = true;
   error.value = '';
@@ -121,12 +120,12 @@ async function requestOptOut(person) {
   try { hotel = await financeApi.get(id, person.id, 'hotel'); }
   catch (cause) { error.value = cause.message; return; }
   finally { busy.value = false; }
-  if (person.roomId != null || hotel.agreedAmount != null || Number(hotel.totalPaid) > 0) {
+  if (Number(hotel.totalPaid) > 0 || (optOut ? person.roomId != null || hotel.agreedAmount != null : hotel.referenceAmount != null)) {
     open({
-      type: 'optOutConfirm', passengerId: person.id,
+      type: 'hotelUseConfirm', passengerId: person.id, optOut,
       confirmation: { roomId: person.roomId, agreedAmount: hotel.agreedAmount, totalPaid: hotel.totalPaid },
     }, Boolean(panel.value));
-  } else await setHotelUse(person, true);
+  } else await setHotelUse(person, optOut);
 }
 async function move(person, roomId, swapPassengerId = null, closePanel = true) {
   const changed = await run(() => api.move(id, person.id, { roomId, fromRoomId: person.roomId, swapPassengerId }),
@@ -167,7 +166,7 @@ const drag = usePointerDrag({
     return { room, other: guests(room.id).find(guest => guest.id === guestId) };
   },
   drop(person, { room, other, category }) {
-    if (category === 'optedOut') requestOptOut(person);
+    if (category === 'optedOut') requestHotelUse(person);
     else if (category === 'waiting' && person.lodgingOptOut) setHotelUse(person, false);
     else if (category === 'waiting') move(person, null, null, false);
     else if (!isFull(room)) move(person, room.id, null, false);
@@ -203,7 +202,7 @@ function startDrag(person, event) {
         <div><dt>Não utilizará hotel</dt><dd>{{ optedOut.length }}</dd></div>
       </dl>
       <div class="toolbar">
-        <button type="button" class="button primary" :disabled="busy" @click="editRoom()">Adicionar quarto</button>
+        <button v-if="!data.trip.closedAt" type="button" class="button primary" :disabled="busy" @click="editRoom()">Adicionar quarto</button>
       </div>
 
       <section v-if="panel" class="card editor" aria-labelledby="lodging-panel-title" @keydown.esc.prevent="close">
@@ -239,31 +238,26 @@ function startDrag(person, event) {
             <div class="actions"><button type="submit" class="button primary" :disabled="busy">Salvar observações</button><button type="button" class="button subtle" :disabled="busy" @click="close">Cancelar</button></div>
           </form>
 
-          <template v-else-if="panel.type === 'optOutConfirm'">
+          <template v-else-if="panel.type === 'hotelUseConfirm'">
             <p v-if="panel.confirmation.roomId != null">A vaga em {{ roomLabel(roomById(panel.confirmation.roomId)) }} será liberada.</p>
-            <p v-if="panel.confirmation.agreedAmount != null || Number(panel.confirmation.totalPaid) > 0">
-              <template v-if="Number(panel.confirmation.totalPaid) > 0">O valor de hotel ficará em {{ hotelCurrency.format(Number(panel.confirmation.totalPaid)) }}, já recebido.</template>
-              <template v-else>O valor acordado de hotel será removido.</template>
+            <p v-if="!panel.optOut">A cobrança anterior de hotel volta a valer e os pagamentos registrados serão preservados.</p>
+            <p v-else-if="panel.confirmation.agreedAmount != null || Number(panel.confirmation.totalPaid) > 0">
+              <template v-if="Number(panel.confirmation.totalPaid) > 0">O valor já recebido de {{ hotelCurrency.format(Number(panel.confirmation.totalPaid)) }} ficará registrado como excedente.</template>
+              <template v-else>A cobrança de hotel será zerada.</template>
               Os pagamentos registrados serão preservados.
             </p>
             <div class="actions">
-              <button type="button" class="button primary" :disabled="busy" @click="setHotelUse(movingGuest, true, panel.confirmation)">Confirmar que não utilizará hotel</button>
+              <button type="button" class="button primary" :disabled="busy" @click="setHotelUse(movingGuest, panel.optOut, panel.confirmation)">{{ panel.optOut ? 'Confirmar que não utilizará hotel' : 'Confirmar retorno à hospedagem' }}</button>
               <button type="button" class="button subtle" :disabled="busy" @click="close">Cancelar</button>
             </div>
           </template>
 
           <template v-else-if="panel.type === 'optedOut'">
             <div class="actions">
-              <button type="button" class="button primary" :disabled="busy" @click="setHotelUse(movingGuest, false)">Voltar para Aguardando quarto</button>
+              <button type="button" class="button primary" :disabled="busy" @click="requestHotelUse(movingGuest, false)">Voltar para Aguardando quarto</button>
               <button type="button" class="button subtle" :disabled="busy" @click="editPreferences(movingGuest, true)">Editar observações</button>
               <button type="button" class="button subtle" :disabled="busy" @click="close">Fechar</button>
             </div>
-          </template>
-
-          <template v-else-if="panel.type === 'payments'">
-            <h3>Pagamentos de hotel</h3>
-            <PassengerPayments :key="movingGuest.id" :trip-id="id" :passenger-id="movingGuest.id" initial-category="hotel" />
-            <button type="button" class="button subtle" @click="close">Fechar</button>
           </template>
 
           <template v-else-if="panel.type === 'swap'">
@@ -292,8 +286,8 @@ function startDrag(person, event) {
               <button type="submit" class="button primary" :disabled="busy || !destination || (isFull(selectedRoom) && !swapGuest)">Realocar</button>
               <button v-if="movingGuest.roomId != null" type="button" class="button subtle" :disabled="busy" @click="move(movingGuest, null)">Retirar do quarto</button>
               <button type="button" class="button subtle" :disabled="busy" @click="editPreferences(movingGuest, true)">Editar observações</button>
-              <button type="button" class="button subtle" :disabled="busy" @click="open({ type: 'payments', passengerId: movingGuest.id }, true)">Pagamentos de hotel</button>
-              <button type="button" class="button subtle" :disabled="busy" @click="requestOptOut(movingGuest)">Não utilizará hotel</button>
+              <RouterLink class="button subtle" :to="`/viagens/${id}/pagamentos/${movingGuest.id}`">Pagamentos</RouterLink>
+              <button type="button" class="button subtle" :disabled="busy" @click="requestHotelUse(movingGuest)">Não utilizará hotel</button>
               <button type="button" class="button subtle" :disabled="busy" @click="close">Fechar</button>
             </div>
           </form>
@@ -307,10 +301,12 @@ function startDrag(person, event) {
             <p v-if="!waiting.length">Nenhum passageiro aguardando.</p>
             <ul v-else class="people">
               <li v-for="person in waiting" :key="person.id">
-                <button type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">
+                <span v-if="data.trip.closedAt" class="person">
+                  {{ person.name }}
+                </span><button v-else type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">
                   {{ person.name }}
                 </button>
-                <button v-if="person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)">
+                <small v-if="data.trip.closedAt && person.lodgingNotes">{{ person.lodgingNotes }}</small><button v-if="!data.trip.closedAt && person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)">
                   <span aria-hidden="true">✎</span>
                 </button>
               </li>
@@ -321,8 +317,8 @@ function startDrag(person, event) {
             <p v-if="!optedOut.length">Nenhum passageiro nesta categoria.</p>
             <ul v-else class="people">
               <li v-for="person in optedOut" :key="person.id">
-                <button type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">{{ person.name }}</button>
-                <button v-if="person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)"><span aria-hidden="true">✎</span></button>
+                <span v-if="data.trip.closedAt" class="person">{{ person.name }}</span><button v-else type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">{{ person.name }}</button>
+                <small v-if="data.trip.closedAt && person.lodgingNotes">{{ person.lodgingNotes }}</small><button v-if="!data.trip.closedAt && person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)"><span aria-hidden="true">✎</span></button>
               </li>
             </ul>
           </section>
@@ -338,17 +334,19 @@ function startDrag(person, event) {
             </header>
             <ul class="beds">
               <li v-for="person in guests(room.id)" :key="person.id" class="bed-space" :data-guest-id="person.id">
-                <button type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">
+                <span v-if="data.trip.closedAt" class="person">
+                  <LodgingBed occupied /> {{ person.name }}
+                </span><button v-else type="button" class="person movable" :disabled="busy" @click="selectPerson(person, $event)" @pointerdown="startDrag(person, $event)">
                   <LodgingBed occupied /> {{ person.name }}
                 </button>
-                <button v-if="person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)"><span aria-hidden="true">✎</span></button>
-                <button type="button" class="note" :aria-label="'Retirar ' + person.name + ' do quarto'" title="Retirar do quarto" :disabled="busy" @click="move(person, null)">
+                <small v-if="data.trip.closedAt && person.lodgingNotes">{{ person.lodgingNotes }}</small><button v-if="!data.trip.closedAt && person.lodgingNotes" type="button" class="note" :aria-label="'Observações de hospedagem de ' + person.name" title="Observações de hospedagem" :disabled="busy" @click="editPreferences(person)"><span aria-hidden="true">✎</span></button>
+                <button v-if="!data.trip.closedAt" type="button" class="note" :aria-label="'Retirar ' + person.name + ' do quarto'" title="Retirar do quarto" :disabled="busy" @click="move(person, null)">
                   <span aria-hidden="true">×</span>
                 </button>
               </li>
               <li v-for="i in (room.capacity - guests(room.id).length)" :key="'free-' + i" class="bed-space free"><LodgingBed /> Vaga livre</li>
             </ul>
-            <div class="actions">
+            <div v-if="!data.trip.closedAt" class="actions">
               <button type="button" class="button subtle" :aria-label="'Editar ' + roomLabel(room)" :disabled="busy" @click="editRoom(room)">Editar quarto</button>
               <button type="button" class="button danger-outline" :aria-label="'Excluir ' + roomLabel(room)" :disabled="busy || guests(room.id).length > 0" @click="open({ type: 'delete', roomId: room.id })">Excluir</button>
             </div>

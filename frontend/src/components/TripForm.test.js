@@ -6,7 +6,7 @@ describe('TripForm', () => {
   it('permite criar uma viagem sem preencher campos', async () => {
     const wrapper = mount(TripForm);
     await wrapper.find('form').trigger('submit');
-    expect(wrapper.emitted('submit')[0][0]).toEqual({ destination: null, travelDate: null, seatCapacity: null, defaultPassengerAmount: null, fundraisingGoal: null, busType: 'single', lowerDeckSeats: null, upperDeckSeats: null });
+    expect(wrapper.emitted('submit')[0][0]).toEqual({ destination: null, travelDate: null, seatCapacity: null, defaultBusAmount: null, defaultHotelAmount: null, fundraisingGoal: null });
   });
   it('carrega dados para edição e permite limpar campos', async () => {
     const wrapper = mount(TripForm, { props: { mode: 'edit', trip: { destination: 'Aparecida', travelDate: '2026-12-01', seatCapacity: 40, fundraisingGoal: '100.00' } } });
@@ -14,7 +14,7 @@ describe('TripForm', () => {
     await wrapper.find('#destination').setValue('');
     await wrapper.find('#seatCapacity').setValue('45');
     await wrapper.find('form').trigger('submit');
-    expect(wrapper.emitted('submit')[0][0]).toEqual({ destination: null, travelDate: '2026-12-01', seatCapacity: 45, defaultPassengerAmount: null, fundraisingGoal: '100.00', busType: 'single', lowerDeckSeats: null, upperDeckSeats: null });
+    expect(wrapper.emitted('submit')[0][0]).toEqual({ destination: null, travelDate: '2026-12-01', seatCapacity: 45, defaultBusAmount: null, defaultHotelAmount: null, fundraisingGoal: '100.00', defaultsMode: 'new' });
   });
   it('cancela sem enviar alteração', async () => {
     const wrapper = mount(TripForm, { props: { mode: 'edit', trip: {} } });
@@ -22,17 +22,19 @@ describe('TripForm', () => {
     expect(wrapper.emitted('cancel')).toHaveLength(1);
     expect(wrapper.emitted('submit')).toBeUndefined();
   });
-  it('distribui automaticamente as poltronas entre dois andares', async () => {
+  it('envia somente a capacidade para configurar o ônibus', async () => {
     const wrapper = mount(TripForm);
     await wrapper.find('#seatCapacity').setValue('64');
-    await wrapper.find('input[value="double"]').setValue();
+    expect(wrapper.find('input[type="radio"]').exists()).toBe(false);
     await wrapper.find('form').trigger('submit');
-    expect(wrapper.emitted('submit')[0][0]).toMatchObject({ busType: 'double', seatCapacity: 64, lowerDeckSeats: 32, upperDeckSeats: 32 });
+    expect(wrapper.emitted('submit')[0][0]).toEqual({ destination: null, travelDate: null, seatCapacity: 64, defaultBusAmount: null, defaultHotelAmount: null, fundraisingGoal: null });
   });
   it('aceita valor padrão e meta sem exigir ambos', async () => {
     const wrapper = mount(TripForm);
-    await wrapper.find('#defaultPassengerAmount').setValue('125,50');
+    await wrapper.find('#defaultBusAmount').setValue('125,50');
+    await wrapper.get('#defaultHotelAmount').setValue('74,51');
+    expect(wrapper.get('output').text()).toMatch(/200,01/);
     await wrapper.find('form').trigger('submit');
-    expect(wrapper.emitted('submit')[0][0]).toMatchObject({ defaultPassengerAmount: '125.50', fundraisingGoal: null });
+    expect(wrapper.emitted('submit')[0][0]).toMatchObject({ defaultBusAmount: '125.50', defaultHotelAmount: '74.51', fundraisingGoal: null });
   });
 });

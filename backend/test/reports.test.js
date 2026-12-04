@@ -1,7 +1,7 @@
 ﻿import 'dotenv/config';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { inflateSync } from 'node:zlib';
 import ExcelJS from 'exceljs';
@@ -60,7 +60,7 @@ test('ordena passageiros, numera linhas e restringe documentos às tabelas neces
 
 test('totaliza pagamentos antigos em separado e preserva pendências e histórico', () => {
   const report = data('finance');
-  assert.deepEqual(report.sections[0].footer, ['Total consolidado', 0, 0, 0]);
+  assert.deepEqual(report.sections[0].footer, ['Total consolidado', 20050, 13050, 7000]);
   assert.deepEqual(report.sections.at(-1).rows, [['Dinheiro', 1490], ['PIX', 11560]]);
   assert.deepEqual(data('pending').sections[0].rows, [['Álvaro Lima', 12000, 5000, 7000]]);
   assert.deepEqual(data('history').sections[0].rows.map(row => [row[2], row[4]]), [
@@ -68,7 +68,7 @@ test('totaliza pagamentos antigos em separado e preserva pendências e históric
   ]);
 });
 
-test('gera PDF A4 com todos os pisos, paginação e cabeçalhos repetidos', async () => {
+test('gera PDF A4 com mapa único, paginação e cabeçalhos repetidos', async () => {
   const longName = 'Albuquerque '.repeat(20) + 'Silveira';
   const many = Array.from({ length: 68 }, (_, i) => ({ id: i, seatNumber: i + 1, name: longName }));
   const pages = pdfPages(await pdfReport(buildReport('documents', 'seat', trip, many)));
@@ -79,7 +79,8 @@ test('gera PDF A4 com todos os pisos, paginação e cabeçalhos repetidos', asyn
   });
   assert.equal(pages.join('\n').match(/Silveira/g).length, 68);
   const map = pdfPages(await pdfReport(data('map'))).join('\n');
-  for (const label of ['Piso inferior', 'Piso superior', 'Álvaro Lima', 'Beatriz Alves']) assert.ok(map.includes(label), label);
+  assert.doesNotMatch(map, /Piso inferior|Piso superior/);
+  for (const label of ['Disposição das poltronas', 'Álvaro Lima', 'Beatriz Alves']) assert.ok(map.includes(label), label);
 });
 
 test('gera XLSX legível, preserva documentos textuais e mantém valores numéricos', async () => {
@@ -175,19 +176,23 @@ test('PDF e Excel consultam os quartos atuais a cada geração', { skip: process
 });
 
 test('PostgreSQL alimenta relatórios da viagem selecionada e preserva documentos no cadastro', { skip: process.env.RUN_DB_INTEGRATION !== '1' }, async () => {
-  const first = await tripService.create({ destination: 'Relatórios', seatCapacity: 40, defaultPassengerAmount: '100.00' });
+  const first = await tripService.create({ destination: 'Relatórios', seatCapacity: 40 });
   const other = await tripService.create({ destination: 'Outra viagem', seatCapacity: 40 });
   try {
-    const p = await passengerService.create(first.id, 1, { name: 'Passageiro', cpf: '00012345678', rg: '00012' });
+    const cpf = '00' + String(randomInt(10 ** 8, 10 ** 9));
+    const p = await passengerService.create(first.id, 1, { name: 'Passageiro', cpf, rg: '00012' });
     await passengerService.create(other.id, 1, { name: 'Outra pessoa' });
     assert.equal(Object.hasOwn(p, 'cpf'), false);
-    assert.equal((await passengerService.documents(first.id, p.id)).cpf, '00012345678');
+    assert.equal((await passengerService.documents(first.id, p.id)).cpf, cpf);
     await passengerService.update(first.id, p.id, { name: 'Passageiro' });
     assert.equal((await passengerService.documents(first.id, p.id)).rg, '00012');
+    await financeService.setTerms(first.id, p.id, { agreedAmount: '100.00', complimentary: false });
     await financeService.register(first.id, p.id, { amount: '25.00', paidOn: '2026-11-20', method: 'PIX', idempotencyKey: randomUUID() });
-    const terms = { agreedAmount: '55.50', complimentary: false };
+    const terms = { agreedAmount: '55.50', complimentary: false,
+      confirmation: { agreedAmount: null, totalPaid: '0.00', legacyPaid: '25.00', status: 'Sem valor definido' } };
     await financeService.setTerms(first.id, p.id, terms, 'bus');
-    await financeService.setTerms(first.id, p.id, { ...terms, agreedAmount: '30.00' }, 'hotel');
+    await financeService.setTerms(first.id, p.id, { ...terms, agreedAmount: '30.00',
+      confirmation: { ...terms.confirmation, rate: 'full', roomId: null, referenceAmount: null } }, 'hotel');
     const busPayment = { amount: '5.00', paidOn: '2026-11-21', method: 'PIX', idempotencyKey: randomUUID() };
     const bus = await financeService.register(first.id, p.id, busPayment, 'bus');
     assert.equal(bus.balance, '50.50');
@@ -195,7 +200,7 @@ test('PostgreSQL alimenta relatórios da viagem selecionada e preserva documento
     await assert.rejects(financeService.cancel(first.id, p.id, bus.payments[0].id, 'hotel'), { code: 'PAYMENT_NOT_FOUND' });
     assert.equal((await financeService.get(first.id, p.id, 'hotel')).totalPaid, '0.00');
     const report = await loadReport(String(first.id), 'finance', 'seat');
-    assert.deepEqual(report.sections[0].footer, ['Total consolidado', 8550, 500, 8050]);
+    assert.deepEqual(report.sections[0].footer, ['Total consolidado', 8550, 3000, 8050]);
     assert.deepEqual(report.sections.at(-1).footer, ['Total', 2500]);
     assert.deepEqual((await loadReport(String(first.id), 'passengers', 'seat')).sections[0].rows, [[1, 'Passageiro', 1]]);
     assert.equal((await loadReport(String(first.id), 'map', 'seat')).map.items.length, 40);
@@ -227,7 +232,7 @@ test('exporta ônibus, hotel e consolidado com valores individuais e totais num�
   const cases = [
     ['bus', ['Álvaro Lima', 49, 9000, 3510, 5490, 'Parcial'], ['Total', '', 19000, 3510, 15490, ''], [['PIX', 3510]]],
     ['hotel', ['Álvaro Lima', 49, 4500, 1490, 3010, 'Parcial'], ['Total', '', 13500, 9540, 3960, ''], [['Dinheiro', 1490], ['PIX', 8050]]],
-    ['complete', ['Álvaro Lima', 49, 9000, 3510, 4500, 1490, 13500, 5000, 8500], ['Total', '', 19000, 3510, 13500, 9540, 32500, 13050, 19450], [['Dinheiro', 1490], ['PIX', 11560]]],
+    ['complete', ['Álvaro Lima', 49, 9000, 3510, 4500, 1490, 13500, 14900, 8500], ['Total', '', 19000, 3510, 13500, 9540, 32500, 22950, 19450], [['Dinheiro', 1490], ['PIX', 11560]]],
   ];
   for (const [scope, expectedRow, expectedFooter, methods] of cases) {
     const report = buildReport('finance', 'name', trip, people, entries, null, scope);

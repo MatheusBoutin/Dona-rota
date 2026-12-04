@@ -29,16 +29,18 @@ test('valida despesas e calcula saldos com precisão de centavos', () => {
 test('PostgreSQL persiste pagamentos de fornecedores, evita duplicidade e alimenta o fechamento', {
   skip: process.env.RUN_DB_INTEGRATION !== '1',
 }, async () => {
-  const trip = await tripService.create({ destination: 'Serra Negra', seatCapacity: 40, defaultPassengerAmount: '200.00' });
+  const trip = await tripService.create({ destination: 'Serra Negra', seatCapacity: 40 });
   const other = await tripService.create({ destination: 'Outro destino' });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
     const passenger = await passengerService.create(trip.id, 1, { name: 'Ana Vianna' });
+    await financeService.setTerms(trip.id, passenger.id, { agreedAmount: '200.00', complimentary: false });
     const firstReceipt = await financeService.register(trip.id, passenger.id, { ...payment('130.50'), method: 'PIX' });
     const canceled = await financeService.register(trip.id, passenger.id, { ...payment('10.00'), method: 'PIX' });
     await financeService.cancel(trip.id, passenger.id, canceled.payments.at(-1).id);
-    await financeService.setTerms(trip.id, passenger.id, { agreedAmount: '40.00', complimentary: false }, 'bus');
+    await financeService.setTerms(trip.id, passenger.id, { agreedAmount: '40.00', complimentary: false,
+      confirmation: { agreedAmount: null, totalPaid: '0.00', legacyPaid: '130.50', status: 'Sem valor definido' } }, 'bus');
     await financeService.register(trip.id, passenger.id, { ...payment('25.00'), method: 'Dinheiro' }, 'bus');
 
     const base = 'http://127.0.0.1:' + server.address().port + '/api/trips/' + trip.id;

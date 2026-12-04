@@ -4,7 +4,7 @@ import SeatsView from './SeatsView.vue';
 
 const records = vi.hoisted(() => ({ passengers: [], states: [], layout: null, tripCapacity: 40, move: vi.fn(), create: vi.fn(), undo: vi.fn(), people: vi.fn(), suggestions: vi.fn() }));
 vi.mock('vue-router', () => ({ useRoute: () => ({ params: { id: '1' } }) }));
-vi.mock('../services/tripsApi.js', () => ({ tripsApi: { get: async () => ({ id: 1, seatCapacity: records.tripCapacity, busType: records.layout.floors === 2 ? 'double' : 'single' }) } }));
+vi.mock('../services/tripsApi.js', () => ({ tripsApi: { get: async () => ({ id: 1, seatCapacity: records.tripCapacity }) } }));
 vi.mock('../services/layoutApi.js', () => ({ layoutApi: { get: async () => records.layout } }));
 vi.mock('../services/peopleApi.js', () => ({ peopleApi: { list: records.people, suggestions: records.suggestions } }));
 vi.mock('../services/passengersApi.js', () => ({ passengersApi: {
@@ -14,7 +14,6 @@ vi.mock('../services/passengersApi.js', () => ({ passengersApi: {
   create: (...args) => records.create(...args),
   undo: (...args) => records.undo(...args),
 } }));
-vi.mock('../services/financeApi.js', () => ({ financeApi: { get: async () => ({ passengerId: 1, tripId: 1, agreedAmount: '100.00', complimentary: false, totalPaid: '20.00', balance: '80.00', status: 'Parcial', progress: 20, payments: [] }) } }));
 
 describe('gerenciamento visual das poltronas', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -24,9 +23,9 @@ describe('gerenciamento visual das poltronas', () => {
     records.states = [];
     records.people.mockReset().mockResolvedValue([]);
     records.suggestions.mockReset().mockResolvedValue([]);
-    records.layout = { floors: 2, items: [
+    records.layout = { floors: 1, items: [
       { type: 'seat', floor: 0, x: 0, y: 0, number: 1 }, { type: 'seat', floor: 0, x: 1, y: 0, number: 2 },
-      { type: 'seat', floor: 1, x: 0, y: 0, number: 21 },
+      { type: 'seat', floor: 0, x: 0, y: 1, number: 21 },
     ] };
     records.move.mockReset().mockImplementation(async (_trip, id, seat) => {
       const source = records.passengers.find(person => person.id === id);
@@ -41,17 +40,18 @@ describe('gerenciamento visual das poltronas', () => {
     vi.stubGlobal('confirm', vi.fn(() => true));
   });
 
-  it('move por seleção entre andares e atualiza a ocupação', async () => {
+  it('move por seleção no mapa único e atualiza a ocupação', async () => {
     const view = mount(SeatsView, { global: { stubs: { RouterLink: true } } });
     await flushPromises();
     await view.find('.passenger-entry').trigger('click');
     await view.findAll('#seat-details button').find(button => button.text().includes('Escolher poltrona')).trigger('click');
-    await view.find('.floor-selector button:first-child').trigger('click');
     await view.find('button[aria-label^="Poltrona 21"]').trigger('click');
     await view.find('#seat-details .button.primary').trigger('click');
     await flushPromises();
     expect(records.move).toHaveBeenCalledWith('1', 1, 21, null);
-    expect(view.text()).toContain('1 de 1 poltronas ocupadas neste piso');
+    expect(view.findAll('.vehicle')).toHaveLength(1);
+    expect(view.findAll('[data-seat-number]')).toHaveLength(3);
+    expect(view.text()).toContain('2 de 3 poltronas ocupadas');
     expect(view.text()).toContain('Desfazer');
   });
 
@@ -79,7 +79,6 @@ describe('gerenciamento visual das poltronas', () => {
     vi.stubGlobal('cancelAnimationFrame', vi.fn());
     await view.find('button[aria-label^="Poltrona 1,"]').trigger('pointerdown', { pointerId: 1, isPrimary: true, button: 0, clientX: 20, clientY: 20 });
     window.dispatchEvent(Object.assign(new Event('pointermove'), { pointerId: 1, clientX: 40, clientY: 40 }));
-    await view.find('.floor-selector button:first-child').trigger('click');
     hovered = view.find('button[aria-label^="Poltrona 21"]').element;
     window.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 1, clientX: 40, clientY: 40 }));
     await flushPromises();
@@ -92,7 +91,6 @@ describe('gerenciamento visual das poltronas', () => {
     await flushPromises();
     expect(view.text()).not.toContain('Adicionar por poltrona');
     expect(view.text()).not.toContain('Adicionar sem poltrona');
-    await view.find('.floor-selector button:first-child').trigger('click');
     await view.find('button[aria-label^="Poltrona 21"]').trigger('click');
     await view.findAll('#seat-details button').find(button => button.text() === 'Novo passageiro').trigger('click');
     expect(view.find('#passenger-name').exists()).toBe(true);
@@ -100,33 +98,34 @@ describe('gerenciamento visual das poltronas', () => {
     await view.find('#seat-details form').trigger('submit');
     await flushPromises();
     expect(records.create).toHaveBeenCalledWith('1', 21, expect.objectContaining({ name: 'Maria' }));
-    expect(view.text()).toContain('1 de 1 poltronas ocupadas neste piso');
+    expect(view.text()).toContain('3 de 3 poltronas ocupadas');
     expect(view.find('.passenger-list').text()).toContain('21—Maria');
   });
 
-  it('vincula o cadastro existente à poltrona escolhida', async () => {
-    records.people.mockResolvedValue([{ id: 9, name: 'Maria Lima', phone: '123456789' }]);
+  it('busca e vincula um cadastro existente à poltrona escolhida', async () => {
+    records.people.mockImplementation(async query => query === 'Maria' ? [{ id: 9, name: 'Maria Lima', phone: '123456789' }] : []);
     const view = mount(SeatsView, { global: { stubs: { RouterLink: true } } });
     await flushPromises();
-    await view.find('.floor-selector button:first-child').trigger('click');
     await view.find('button[aria-label^="Poltrona 21"]').trigger('click');
     await view.findAll('#seat-details button').find(button => button.text() === 'Já cadastrado').trigger('click');
     await flushPromises();
+    await view.get('#existing-person').setValue(' Maria ');
+    await view.get('#seat-details form').trigger('submit');
+    await flushPromises();
+    expect(records.people).toHaveBeenLastCalledWith('Maria');
     await view.get('#seat-details .passenger-entry').trigger('click');
     await flushPromises();
     expect(records.create).toHaveBeenCalledWith('1', 21, { personId: 9 });
     view.unmount();
   });
 
-  it('mostra dados pessoais e pagamentos em abas da poltrona ocupada', async () => {
+  it('mostra os dados pessoais da poltrona ocupada', async () => {
     const view = mount(SeatsView, { global: { stubs: { RouterLink: true } } });
     await flushPromises();
     await view.find('[data-seat-number="1"]').trigger('click');
     expect(view.find('[role="dialog"]').exists()).toBe(true);
-    expect(view.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['Dados pessoais', 'Pagamentos']);
-    await view.findAll('[role="tab"]')[1].trigger('click');
-    await flushPromises();
-    expect(view.find('.financial-summary').text()).toContain('R$ 80,00');
+    expect(view.get('#seat-details').text()).toContain('Dados pessoais');
+    expect(view.find('.financial-summary').exists()).toBe(false);
     expect(view.find('#passenger-name').exists()).toBe(false);
   });
 
@@ -209,7 +208,6 @@ describe('gerenciamento visual das poltronas', () => {
     records.move.mockRejectedValueOnce(new Error('Falha ao salvar.'));
     await view.find('.passenger-entry').trigger('click');
     await view.findAll('#seat-details button').find(button => button.text().includes('Escolher poltrona')).trigger('click');
-    await view.find('.floor-selector button:first-child').trigger('click');
     await view.find('[data-seat-number="21"]').trigger('click');
     await view.find('#seat-details .button.primary').trigger('click');
     await flushPromises();

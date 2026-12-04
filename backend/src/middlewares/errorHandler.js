@@ -1,4 +1,7 @@
 export function errorHandler(error, _req, res, _next) {
+  if (error.parent?.constraint === 'trip_closed') {
+    return res.status(409).json({ error: { code: 'TRIP_CLOSED', message: error.parent.message } });
+  }
   if (error.name === 'SequelizeUniqueConstraintError') {
     const duplicatePayment = error.parent?.constraint === 'payments_passenger_request_unique';
     return res.status(409).json({ error: duplicatePayment

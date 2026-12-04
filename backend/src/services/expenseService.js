@@ -3,7 +3,7 @@ import sequelize from '../config/database.js';
 import { Expense, ExpensePayment } from '../models/Expense.js';
 import Trip from '../models/Trip.js';
 import { cents, money } from './financeService.js';
-import { AppError } from './tripService.js';
+import { AppError, requireOpenTrip } from './tripService.js';
 
 export const expenseCategories = { bus: 'Ônibus', hotel: 'Hotel', food: 'Alimentação', other: 'Outros' };
 const fail = (status, code, message) => { throw new AppError(status, code, message); };
@@ -117,11 +117,12 @@ async function tripFor(tripId, transaction, lock = false) {
   return trip;
 }
 async function snapshot(trip, transaction) {
-  return { destination: trip.destination, travelDate: trip.travelDate, ...await readExpenses(trip.id, transaction) };
+  return { destination: trip.destination, travelDate: trip.travelDate, closedAt: trip.closedAt, ...await readExpenses(trip.id, transaction) };
 }
 function mutate(tripId, action) {
   return sequelize.transaction(async transaction => {
     const trip = await tripFor(tripId, transaction, true);
+    requireOpenTrip(trip);
     await action(trip.id, transaction);
     return snapshot(trip, transaction);
   });

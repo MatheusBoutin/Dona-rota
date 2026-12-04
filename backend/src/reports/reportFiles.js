@@ -91,39 +91,36 @@ export function pdfReport(report) {
 
   function map() {
     if (!report.map) { line('Layout do ônibus ainda não definido.', 11); return; }
-    for (let floor = 0; floor < report.map.floors; floor++) {
-      if (floor) page();
-      const title = report.map.floors === 1 ? 'Disposição das poltronas' : floor === 0 ? 'Piso inferior' : 'Piso superior';
-      line(title, 13, true);
-      const items = report.map.items.filter(item => item.floor === floor);
-      const columns = Math.max(5, ...items.map(item => item.x + 1));
-      const corridorIndent = items.some(item => item.x === 2 && item.type === 'seat') ? 0 : 0.55;
-      const columnWidth = width / (columns - corridorIndent);
-      const separateNames = columns > 7;
-      const legend = [];
-      const rowNumbers = [...new Set(items.map(item => item.y))].sort((a, b) => a - b);
-      for (const rowNumber of rowNumbers) {
-        const cells = items.filter(item => item.y === rowNumber).map(item => {
-          const isSeat = item.type === 'seat';
-          const name = isSeat ? report.namesBySeat.get(item.number) : '';
-          if (name && separateNames) legend.push([item.number, name]);
-          const label = isSeat ? String(item.number) + (name && !separateNames ? '\n' + name : '') : structures[item.type];
-          const w = item.x === 2 ? columnWidth * (1 - corridorIndent) : columnWidth;
-          const x = left + (item.x - (item.x > 2 ? corridorIndent : 0)) * columnWidth;
-          return { label, x, w, isSeat, occupied: Boolean(name) };
-        });
-        const h = Math.max(29, ...cells.map(cell => font(9, cell.isSeat).heightOfString(cell.label, { width: cell.w - 8 }) + 12));
-        if (y + h > bottom) { page(); line(title + ' (continuação)', 13, true); }
-        for (const { label, x, w, isSeat, occupied } of cells) {
-          pdf.roundedRect(x + 1, y, w - 2, h, 4).fillAndStroke(occupied ? '#d2e8d7' : isSeat ? '#ffffff' : light, '#9fbca9');
-          font(9, isSeat).text(label, x + 4, y + 6, { width: w - 8, align: 'center' });
-        }
-        y += h + 3;
+    const title = 'Disposição das poltronas';
+    line(title, 13, true);
+    const items = report.map.items;
+    const columns = Math.max(5, ...items.map(item => item.x + 1));
+    const corridorIndent = items.some(item => item.x === 2 && item.type === 'seat') ? 0 : 0.55;
+    const columnWidth = width / (columns - corridorIndent);
+    const separateNames = columns > 7;
+    const legend = [];
+    const rowNumbers = [...new Set(items.map(item => item.y))].sort((a, b) => a - b);
+    for (const rowNumber of rowNumbers) {
+      const cells = items.filter(item => item.y === rowNumber).map(item => {
+        const isSeat = item.type === 'seat';
+        const name = isSeat ? report.namesBySeat.get(item.number) : '';
+        if (name && separateNames) legend.push([item.number, name]);
+        const label = isSeat ? String(item.number) + (name && !separateNames ? '\n' + name : '') : structures[item.type];
+        const w = item.x === 2 ? columnWidth * (1 - corridorIndent) : columnWidth;
+        const x = left + (item.x - (item.x > 2 ? corridorIndent : 0)) * columnWidth;
+        return { label, x, w, isSeat, occupied: Boolean(name) };
+      });
+      const h = Math.max(29, ...cells.map(cell => font(9, cell.isSeat).heightOfString(cell.label, { width: cell.w - 8 }) + 12));
+      if (y + h > bottom) { page(); line(title + ' (continuação)', 13, true); }
+      for (const { label, x, w, isSeat, occupied } of cells) {
+        pdf.roundedRect(x + 1, y, w - 2, h, 4).fillAndStroke(occupied ? '#d2e8d7' : isSeat ? '#ffffff' : light, '#9fbca9');
+        font(9, isSeat).text(label, x + 4, y + 6, { width: w - 8, align: 'center' });
       }
-      if (legend.length) {
-        y += 12;
-        table({ label: title + ' · Passageiros por poltrona', columns: [{ label: 'Poltrona', width: 12 }, { label: 'Nome completo', width: 48 }], rows: legend });
-      }
+      y += h + 3;
+    }
+    if (legend.length) {
+      y += 12;
+      table({ label: title + ' · Passageiros por poltrona', columns: [{ label: 'Poltrona', width: 12 }, { label: 'Nome completo', width: 48 }], rows: legend });
     }
   }
 

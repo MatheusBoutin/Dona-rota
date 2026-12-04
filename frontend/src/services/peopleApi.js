@@ -10,7 +10,5 @@
 
 export const peopleApi = {
   list: (query = '') => request('?q=' + encodeURIComponent(query)),
-  get: id => request('/' + encodeURIComponent(id)),
-  update: (id, data) => request('/' + encodeURIComponent(id), 'PATCH', data),
   suggestions: data => request('/suggestions', 'POST', data),
 };

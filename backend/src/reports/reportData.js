@@ -3,8 +3,8 @@ import sequelize from '../config/database.js';
 import Trip from '../models/Trip.js';
 import Passenger from '../models/Passenger.js';
 import Payment from '../models/Payment.js';
-import { cents, categoryAmounts, summarizeCategory } from '../services/financeService.js';
-import { layoutService } from '../services/layoutService.js';
+import { cents, categoryAmounts, financeAttributes, passengerFinance } from '../services/financeService.js';
+import { layoutService, singleBusLayout } from '../services/layoutService.js';
 import { AppError } from '../services/tripService.js';
 import { readLodging } from '../services/lodgingService.js';
 import { readExpenses, expenseCategories } from '../services/expenseService.js';
@@ -72,12 +72,14 @@ function financeReport(report, scope, financial, payments) {
   if (complete) report.orientation = 'landscape';
   const active = complete ? categories : [scope];
   const byCategory = Object.fromEntries(active.map(category => [category, totals(financial.map(row => row[category]))]));
-  const selected = financial.map(row => combined(active.map(category => row[category])));
+  const selected = financial.map(row => complete ? row : row[scope]);
   const total = totals(selected);
   const add = (label, columns, rows, footer) => report.sections.push({ label, columns, rows, footer });
   if (complete) {
-    add('Totais por categoria', [{ label: 'Categoria', width: 30 }, ...metricColumns],
-      active.map(category => [financeScopes[category], ...byCategory[category]]), ['Total consolidado', ...total]);
+    const breakdown = active.map(category => [financeScopes[category], ...byCategory[category]]);
+    const legacy = totals(financial.map(row => row.legacy));
+    if (legacy.some(Boolean)) breakdown.push(['Registros a regularizar', ...legacy]);
+    add('Totais por categoria', [{ label: 'Categoria', width: 30 }, ...metricColumns], breakdown, ['Total consolidado', ...total]);
     add('Pagamentos por passageiro', [name, seat, amount('Previsto ônibus'), amount('Recebido ônibus'),
       amount('Previsto hotel'), amount('Recebido hotel'), amount('Total previsto'), amount('Total recebido'), amount('Saldo pendente')],
     financial.map((row, i) => [row.name, row.seat, row.bus.expected, row.bus.paid, row.hotel.expected, row.hotel.paid, ...values(selected[i])]),
@@ -86,6 +88,11 @@ function financeReport(report, scope, financial, payments) {
     add('Pagamentos por passageiro', [name, seat, ...metricColumns, { label: 'Situação', width: 21 }],
       financial.map(row => [row.name, row.seat, ...values(row[scope]), row[scope].status]), ['Total', '', ...total, '']);
   }
+
+  const excess = financial.flatMap(row => (complete ? [...categories, 'legacy'] : active)
+    .filter(key => row[key].excess > 0)
+    .map(key => [row.name, row.seat, financeScopes[key] || 'A regularizar', row[key].excess]));
+  if (excess.length) add('Valores recebidos excedentes', [name, seat, { label: 'Origem', width: 21 }, amount('Excedente')], excess);
 
   function methodsTable(label, included) {
     const methods = new Map();
@@ -148,7 +155,7 @@ export function buildReport(type, sort, trip, passengers, payments = [], layout 
       break;
     case 'map':
       count('Total de passageiros', sorted.length);
-      report.map = layout;
+      report.map = singleBusLayout(layout);
       report.namesBySeat = new Map(sorted.map(p => [p.seatNumber, p.name]));
       break;
     case 'boarding':
@@ -174,15 +181,14 @@ export function buildReport(type, sort, trip, passengers, payments = [], layout 
       }
       const financial = sorted.map(p => {
         const records = byPassenger.get(p.id) || [];
-        const parts = [null, ...categories].map(category => {
-          const detail = summarizeCategory(p, records.filter(payment => (payment.category ?? null) === category), category);
-          return {
-            expected: detail.complimentary ? 0 : cents(detail.agreedAmount, { optional: true }),
-            paid: cents(detail.totalPaid), balance: cents(detail.balance, { optional: true }), status: detail.status,
-          };
+        const finance = passengerFinance(p, records);
+        const entry = (detail, includeTerms = true) => ({
+          expected: includeTerms ? detail.complimentary ? 0 : cents(detail.agreedAmount, { optional: true }) : null,
+          paid: cents(detail.totalPaid), balance: includeTerms ? cents(detail.balance, { optional: true }) : null,
+          status: detail.status, excess: includeTerms ? cents(detail.excess) : 0,
         });
-        const [, bus, hotel] = parts;
-        return { name: p.name, seat: p.seatNumber, ...combined(parts), bus, hotel };
+        const bus = entry(finance.bus), hotel = entry(finance.hotel), legacy = entry(finance.legacy, finance.usesLegacyTerms);
+        return { name: p.name, seat: p.seatNumber, ...combined([bus, hotel, legacy]), bus, hotel, legacy };
       });
       if (type === 'finance') {
         financeReport(report, scope, financial, payments);
@@ -221,7 +227,7 @@ export async function loadReport(tripId, type, sort, scope = 'complete', include
     }
     const attributes = ['id', 'seatNumber'];
     const personal = ['name', ...(['documents', 'missing'].includes(type) ? Object.keys(fields) : [])];
-    if (financeTypes.includes(type)) attributes.push('tripId', 'agreedAmount', 'complimentary', ...Object.values(categoryAmounts));
+    if (financeTypes.includes(type)) attributes.push(...financeAttributes);
     const passengers = (await Passenger.findAll({
       attributes, include: personInclude(personal), where: { tripId }, paranoid: type !== 'history', transaction,
     })).map(withPerson);

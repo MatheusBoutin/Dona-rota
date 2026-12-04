@@ -3,7 +3,7 @@ import Trip from '../models/Trip.js';
 import Passenger from '../models/Passenger.js';
 import Attachment from '../models/PassengerAttachment.js';
 import Payment from '../models/Payment.js';
-import { AppError } from './tripService.js';
+import { AppError, requireOpenTrip } from './tripService.js';
 import { contactFields, documentFields, validatePassenger, findPerson, createPerson, updatePerson, withPerson, personInclude, hasTripIdentity } from './personService.js';
 export { validatePassenger };
 
@@ -36,6 +36,7 @@ async function requireAvailable(tripId, number, transaction) {
 async function lockTrip(tripId, transaction) {
   const trip = await tripOf(tripId, transaction);
   await trip.reload({ transaction, lock: transaction.LOCK.UPDATE });
+  requireOpenTrip(trip);
   return trip;
 }
 async function recordMove(tripId, passengerId, otherPassengerId, fromSeat, toSeat, transaction) {
@@ -74,8 +75,17 @@ export const passengerService = {
       const number = seat(numberInput, trip.seatCapacity);
       await physicalSeat(trip.id, number, trip.seatCapacity, transaction);
       if (status !== 'free' && await Passenger.findOne({ where: { tripId: trip.id, seatNumber: number }, transaction })) fail('SEAT_OCCUPIED', 'Libere a poltrona antes de reservar ou bloquear.', 409);
-      await sequelize.query('DELETE FROM "SeatStates" WHERE "tripId" = :tripId AND "seatNumber" = :number', { replacements: { tripId: trip.id, number }, transaction });
-      if (status !== 'free') await sequelize.query('INSERT INTO "SeatStates" ("tripId", "seatNumber", status, "updatedAt") VALUES (:tripId, :number, :status, NOW())', { replacements: { tripId: trip.id, number, status }, transaction });
+      const replacements = { tripId: trip.id, number, status };
+      if (status === 'free') {
+        await sequelize.query('DELETE FROM "SeatStates" WHERE "tripId" = :tripId AND "seatNumber" = :number', { replacements, transaction });
+      } else {
+        await sequelize.query(`
+          INSERT INTO "SeatStates" ("tripId", "seatNumber", status, "updatedAt")
+          VALUES (:tripId, :number, :status, NOW())
+          ON CONFLICT ("tripId", "seatNumber") DO UPDATE SET status = EXCLUDED.status, "updatedAt" = NOW()
+          WHERE "SeatStates".status IS DISTINCT FROM EXCLUDED.status
+        `, { replacements, transaction });
+      }
       return { seatNumber: number, status };
     });
   },
@@ -105,7 +115,11 @@ export const passengerService = {
       }
       // Retain the existing participation columns as legacy snapshots.
       const personal = Object.fromEntries([...contactFields, ...documentFields].map(field => [field, person[field]]));
-      const passenger = await Passenger.create({ ...where, seatNumber: number, agreedAmount: trip.defaultPassengerAmount, complimentary: false, ...personal }, { transaction });
+      const passenger = await Passenger.create({
+        ...where, seatNumber: number, ...personal,
+        busAmount: trip.defaultBusAmount, hotelAmount: trip.defaultHotelAmount,
+        busUsesDefault: true, hotelUsesDefault: true, hotelRate: 'full',
+      }, { transaction });
       return summary(passenger, transaction, person);
     });
   },

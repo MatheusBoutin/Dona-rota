@@ -2,6 +2,7 @@ import Trip from '../models/Trip.js';
 import Passenger from '../models/Passenger.js';
 import sequelize from '../config/database.js';
 import { generateLayout } from './layoutService.js';
+import { defaultFields, updatePassengerDefaults } from './tripDefaults.js';
 
 export class AppError extends Error {
   constructor(status, code, message, details) {
@@ -10,12 +11,17 @@ export class AppError extends Error {
   }
 }
 
-const fields = ['destination', 'travelDate', 'seatCapacity', 'fundraisingGoal', 'defaultPassengerAmount', 'busType', 'lowerDeckSeats', 'upperDeckSeats'];
+export function requireOpenTrip(trip) {
+  if (trip.closedAt) throw new AppError(409, 'TRIP_CLOSED', 'A viagem está encerrada. Reabra a viagem para alterar seus dados.');
+}
+
+const fields = ['destination', 'travelDate', 'seatCapacity', 'fundraisingGoal', 'defaultPassengerAmount', ...defaultFields];
+const legacyFields = new Set(['busType', 'lowerDeckSeats', 'upperDeckSeats']);
 export function validateTrip(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new AppError(400, 'VALIDATION_ERROR', 'Informe os dados da viagem.');
   const errors = {};
   const data = {};
-  for (const key of Object.keys(input)) if (!fields.includes(key)) errors[key] = 'Campo desconhecido.';
+  for (const key of Object.keys(input)) if (!fields.includes(key) && !legacyFields.has(key)) errors[key] = 'Campo desconhecido.';
   for (const key of fields) {
     if (!(key in input)) continue;
     const value = input[key];
@@ -29,21 +35,13 @@ export function validateTrip(input) {
     } else if (key === 'seatCapacity') {
       if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 40 || value > 68) errors[key] = 'Informe entre 40 e 68 poltronas.';
       else data[key] = value;
-    } else if (key === 'busType') {
-      if (!['single', 'double', 'unknown'].includes(value)) errors[key] = 'Escolha um tipo de ônibus válido.';
-      else data[key] = value;
-    } else if (key === 'lowerDeckSeats' || key === 'upperDeckSeats') {
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 68) errors[key] = 'Informe uma quantidade inteira de poltronas.';
-      else data[key] = value;
-    } else if (key === 'fundraisingGoal' || key === 'defaultPassengerAmount') {
+    } else {
       const amount = String(value);
       if ((typeof value !== 'number' && typeof value !== 'string') || !/^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/.test(amount) || Number(amount) > 9999999999.99) errors[key] = 'Informe um valor não negativo com até duas casas decimais.';
-      else if (key === 'defaultPassengerAmount' && /^0(?:\.0{1,2})?$/.test(amount)) errors[key] = 'Informe um valor maior que zero.';
+      else if (key !== 'fundraisingGoal' && /^0(?:\.0{1,2})?$/.test(amount)) errors[key] = 'Informe um valor maior que zero.';
       else { const [whole, fraction = ''] = amount.split('.'); data[key] = `${whole}.${fraction.padEnd(2, '0')}`; }
     }
   }
-  if (data.busType === 'double' && data.seatCapacity != null && data.lowerDeckSeats != null && data.upperDeckSeats != null && data.lowerDeckSeats + data.upperDeckSeats !== data.seatCapacity) errors.deckSeats = 'A soma dos pisos deve ser igual à capacidade total.';
-  if (data.busType && data.busType !== 'double' && (data.lowerDeckSeats != null || data.upperDeckSeats != null)) errors.deckSeats = 'Quantidade por piso disponível somente para ônibus de dois andares.';
   if (Object.keys(errors).length) throw new AppError(400, 'VALIDATION_ERROR', 'Confira os campos informados.', errors);
   return data;
 }
@@ -53,48 +51,58 @@ function validId(id) {
   return id;
 }
 
-async function find(id) {
-  const trip = await Trip.findByPk(validId(id));
+async function find(id, options) {
+  const trip = await Trip.findByPk(validId(id), options);
   if (!trip) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
   return trip;
 }
 
 export const tripService = {
-  create: (body) => {
-    const data = validateTrip(body);
-    if (data.busType === 'double' && data.seatCapacity != null) {
-      data.lowerDeckSeats = Math.ceil(data.seatCapacity / 2);
-      data.upperDeckSeats = Math.floor(data.seatCapacity / 2);
-    }
-    return Trip.create(data);
-  },
+  create: body => Trip.create(validateTrip(body)),
   list: () => Trip.findAll({ order: [['createdAt', 'DESC'], ['id', 'DESC']] }),
   get: find,
+  async setClosure(id, body) {
+    const { closed, confirmed } = body ?? {};
+    if (typeof closed !== 'boolean' || confirmed !== true) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Confirme a alteração da situação da viagem.');
+    }
+    return sequelize.transaction(async transaction => {
+      const trip = await find(id, { transaction, lock: transaction.LOCK.UPDATE });
+      if (Boolean(trip.closedAt) === closed) return trip;
+      return trip.update({ closedAt: closed ? new Date() : null }, { transaction });
+    });
+  },
   async update(id, body) {
-    const data = validateTrip(body);
-    const changesBus = ['seatCapacity', 'busType', 'lowerDeckSeats', 'upperDeckSeats'].some(key => Object.hasOwn(data, key));
-    if (!changesBus) { const trip = await find(id); return trip.update(data); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) validateTrip(body);
+    const { defaultsMode = 'new', defaultsConfirmation, ...input } = body;
+    const data = validateTrip(input);
+    if (!['new', 'existing', 'safe'].includes(defaultsMode) ||
+        (defaultsConfirmation !== undefined && (defaultsMode !== 'existing' || !/^[a-f0-9]{64}$/.test(String(defaultsConfirmation))))) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Confira a aplicação dos valores padrão.');
+    }
+    if (defaultsMode === 'new' && !Object.hasOwn(data, 'seatCapacity') && !defaultFields.some(field => Object.hasOwn(data, field))) {
+      const trip = await find(id);
+      requireOpenTrip(trip);
+      return trip.update(data);
+    }
     return sequelize.transaction(async transaction => {
       const trip = await Trip.findByPk(validId(id), { transaction, lock: transaction.LOCK.UPDATE });
       if (!trip) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
-      const next = { seatCapacity: trip.seatCapacity, busType: trip.busType, lowerDeckSeats: trip.lowerDeckSeats, upperDeckSeats: trip.upperDeckSeats, ...data };
-      if (next.busType === 'double' && next.seatCapacity != null && (next.busType !== trip.busType || next.seatCapacity !== trip.seatCapacity || next.lowerDeckSeats == null || next.upperDeckSeats == null)) {
-        next.lowerDeckSeats = Math.ceil(next.seatCapacity / 2);
-        next.upperDeckSeats = Math.floor(next.seatCapacity / 2);
-        data.lowerDeckSeats = next.lowerDeckSeats;
-        data.upperDeckSeats = next.upperDeckSeats;
+      requireOpenTrip(trip);
+      if (defaultsMode !== 'new') {
+        const defaults = Object.fromEntries(defaultFields.map(field => [field, Object.hasOwn(data, field) ? data[field] : trip[field]]));
+        await updatePassengerDefaults(trip, defaults, defaultsMode, defaultsConfirmation, transaction);
       }
-      if (next.busType !== 'double') { next.lowerDeckSeats = null; next.upperDeckSeats = null; data.lowerDeckSeats = null; data.upperDeckSeats = null; }
-      if (next.busType === 'double' && next.seatCapacity != null && (!Number.isSafeInteger(next.lowerDeckSeats) || !Number.isSafeInteger(next.upperDeckSeats) || next.lowerDeckSeats + next.upperDeckSeats !== next.seatCapacity)) throw new AppError(400, 'VALIDATION_ERROR', 'A soma das poltronas dos pisos deve corresponder à capacidade total.');
+      const { seatCapacity } = data;
+      if (seatCapacity === undefined || seatCapacity === trip.seatCapacity) return trip.update(data, { transaction });
       const highest = await Passenger.max('seatNumber', { where: { tripId: trip.id }, transaction });
-      if (highest && (!next.seatCapacity || next.seatCapacity < highest)) throw new AppError(409, 'CAPACITY_IN_USE', `Há passageiro no assento ${highest}. Mova ou remova esse passageiro antes de reduzir a capacidade.`);
+      if (highest && (!seatCapacity || seatCapacity < highest)) throw new AppError(409, 'CAPACITY_IN_USE', `Há passageiro no assento ${highest}. Mova ou remova esse passageiro antes de reduzir a capacidade.`);
       const [stateRows] = await sequelize.query('SELECT MAX("seatNumber") AS highest FROM "SeatStates" WHERE "tripId" = :tripId', { replacements: { tripId: trip.id }, transaction });
-      if (stateRows[0]?.highest && (!next.seatCapacity || next.seatCapacity < Number(stateRows[0].highest))) throw new AppError(409, 'CAPACITY_IN_USE', 'Libere as poltronas reservadas ou bloqueadas antes de reduzir a capacidade.');
+      if (stateRows[0]?.highest && (!seatCapacity || seatCapacity < Number(stateRows[0].highest))) throw new AppError(409, 'CAPACITY_IN_USE', 'Libere as poltronas reservadas ou bloqueadas antes de reduzir a capacidade.');
       const [layouts] = await sequelize.query('SELECT layout FROM "TripBusLayouts" WHERE "tripId" = :tripId', { replacements: { tripId: trip.id }, transaction });
-      const configChanged = next.seatCapacity !== trip.seatCapacity || (next.busType !== trip.busType && !(trip.busType == null && next.busType === 'unknown')) || next.lowerDeckSeats !== trip.lowerDeckSeats || next.upperDeckSeats !== trip.upperDeckSeats;
-      if (layouts.length && configChanged) {
-        if (!next.seatCapacity) throw new AppError(409, 'CAPACITY_IN_USE', 'Mantenha uma capacidade para o mapa existente.');
-        const layout = generateLayout(next.seatCapacity, next.busType === 'double' ? 2 : 1, next.busType === 'double' ? [next.lowerDeckSeats, next.upperDeckSeats] : null);
+      if (layouts.length) {
+        if (!seatCapacity) throw new AppError(409, 'CAPACITY_IN_USE', 'Mantenha uma capacidade para o mapa existente.');
+        const layout = generateLayout(seatCapacity);
         await sequelize.query('UPDATE "TripBusLayouts" SET layout = CAST(:layout AS jsonb), "updatedAt" = NOW() WHERE "tripId" = :tripId', { replacements: { tripId: trip.id, layout: JSON.stringify(layout) }, transaction });
       }
       return trip.update(data, { transaction });
@@ -104,6 +112,7 @@ export const tripService = {
     return sequelize.transaction(async transaction => {
       const trip = await Trip.findByPk(validId(id), { transaction, lock: transaction.LOCK.UPDATE });
       if (!trip) throw new AppError(404, 'TRIP_NOT_FOUND', 'Viagem não encontrada.');
+      requireOpenTrip(trip);
       const [rows] = await sequelize.query('SELECT 1 FROM "Payments" p JOIN "Passengers" passenger ON passenger.id = p."passengerId" WHERE passenger."tripId" = :tripId AND p."canceledAt" IS NULL LIMIT 1', { replacements: { tripId: trip.id }, transaction });
       if (rows.length) throw new AppError(409, 'ACTIVE_PAYMENTS', 'Cancele os pagamentos ativos antes de excluir a viagem.');
       await trip.destroy({ transaction });

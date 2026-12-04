@@ -2,18 +2,53 @@ import 'dotenv/config';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import app from '../app.js';
 import sequelize from '../src/config/database.js';
 import { tripService } from '../src/services/tripService.js';
 import { passengerService } from '../src/services/passengerService.js';
-import { financeService } from '../src/services/financeService.js';
+import { financeService, passengerFinance } from '../src/services/financeService.js';
+import { buildReport } from '../src/reports/reportData.js';
 
 const payment = amount => ({ amount, method: 'PIX', paidOn: '2026-11-27', notes: null, idempotencyKey: randomUUID() });
+
+test('meia tarifa usa a referência e cortesias zeram somente suas cobranças', () => {
+  const passenger = { id: 1, name: 'Ana', seatNumber: 1, busAmount: '0.00', hotelAmount: '100.01', hotelRate: 'half', busCourtesyNote: 'Sorteio' };
+  const records = [{ ...payment('20.00'), passengerId: 1, category: 'hotel' }, { ...payment('10.00'), passengerId: 1, category: null }];
+  const finance = passengerFinance(passenger, records);
+  assert.equal(finance.bus.status, 'Cortesia');
+  assert.equal(finance.bus.courtesyNote, 'Sorteio');
+  assert.equal(finance.hotel.referenceAmount, '100.01');
+  assert.equal(finance.hotel.agreedAmount, '50.01');
+  assert.equal(finance.hotel.status, 'Parcial');
+  assert.deepEqual(finance.summary, { agreedAmount: '50.01', totalPaid: '30.00', balance: '30.01', excess: '0.00', status: 'Parcial', needsReview: true });
+  const report = buildReport('finance', 'seat', {}, [passenger], records, null, 'hotel');
+  assert.deepEqual(report.sections[0].rows[0].slice(2), [5001, 2000, 3001, 'Parcial']);
+  const waived = passengerFinance({ ...passenger, hotelRate: 'courtesy' }, records);
+  assert.equal(waived.summary.status, 'Cortesia');
+  assert.equal(waived.summary.agreedAmount, '0.00');
+  assert.equal(waived.summary.excess, '20.00');
+  assert.equal(waived.summary.totalPaid, '30.00');
+  const optedOut = passengerFinance({ ...passenger, busAmount: '50.00', lodgingOptOut: true }, records);
+  assert.equal(optedOut.hotel.status, 'Não utilizará hotel');
+  assert.equal(optedOut.hotel.excess, '20.00');
+  assert.equal(optedOut.summary.balance, '50.00');
+});
 test('PostgreSQL preserva contratos, pagamentos, cancelamentos e movimentos', { skip: process.env.RUN_DB_INTEGRATION !== '1' }, async () => {
-  const trip = await tripService.create({ destination: 'Teste financeiro', seatCapacity: 40, busType: 'single', defaultPassengerAmount: '100.00', fundraisingGoal: '1000.00' });
+  const trip = await tripService.create({ destination: 'Teste financeiro', seatCapacity: 40, busType: 'single', fundraisingGoal: '1000.00' });
   const tripId = trip.id;
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const api = 'http://127.0.0.1:' + server.address().port + '/api/trips/' + tripId;
+  async function getFinance(path) {
+    const response = await fetch(api + path);
+    assert.equal(response.status, 200);
+    return response.json();
+  }
   try {
+    assert.deepEqual((await getFinance('/finance')).passengers, []);
     const first = await passengerService.create(tripId, 1, { name: 'João' });
-    assert.equal(first.agreedAmount, '100.00');
+    await financeService.setTerms(tripId, first.id, { agreedAmount: '100.00', complimentary: false });
     assert.equal((await financeService.get(tripId, first.id)).status, 'Pendente');
     await assert.rejects(financeService.register(tripId, first.id, payment('0')), { code: 'INVALID_AMOUNT' });
     await assert.rejects(financeService.register(tripId, first.id, payment('-1')), { code: 'INVALID_AMOUNT' });
@@ -39,17 +74,42 @@ test('PostgreSQL preserva contratos, pagamentos, cancelamentos e movimentos', { 
     assert.equal(state.status, 'Parcial'); assert.equal(state.totalPaid, '70.00'); assert.equal(state.payments[0].canceledAt != null, true);
     state = await financeService.setTerms(tripId, first.id, { agreedAmount: '150.00', complimentary: false });
     assert.equal(state.balance, '80.00');
-    await tripService.update(tripId, { defaultPassengerAmount: '200.00' });
+    await tripService.update(tripId, { defaultBusAmount: '200.00' });
     assert.equal((await financeService.get(tripId, first.id)).agreedAmount, '150.00');
     const second = await passengerService.create(tripId, 2, { name: 'Maria' });
-    assert.equal(second.agreedAmount, '200.00');
+    assert.equal(second.busAmount, '200.00');
     state = await financeService.setTerms(tripId, second.id, { agreedAmount: null, complimentary: true });
     assert.equal(state.status, 'Cortesia');
     await assert.rejects(financeService.register(tripId, second.id, payment('1.00')), { code: 'PRICE_UNDEFINED' });
-    await tripService.update(tripId, { defaultPassengerAmount: null });
+    await tripService.update(tripId, { defaultBusAmount: null });
     const third = await passengerService.create(tripId, 3, { name: 'Sem preço' });
     assert.equal((await financeService.get(tripId, third.id)).status, 'Sem valor definido');
     await assert.rejects(financeService.register(tripId, third.id, payment('1.00')), { code: 'PRICE_UNDEFINED' });
+    const hotelTerms = (rate, confirmation) => financeService.setTerms(tripId, third.id, {
+      agreedAmount: '101.01', complimentary: rate === 'courtesy', rate, ...(confirmation ? { confirmation } : {}),
+    }, 'hotel');
+    const confirmHotel = ({ agreedAmount, totalPaid, status, rate, roomId, referenceAmount }) =>
+      ({ agreedAmount, totalPaid, status, rate, roomId, referenceAmount, legacyPaid: '0.00' });
+    assert.equal((await hotelTerms('half')).agreedAmount, '50.51');
+    const paidHotel = await financeService.register(tripId, third.id, payment('50.51'), 'hotel');
+    assert.equal(paidHotel.status, 'Quitado');
+    await assert.rejects(hotelTerms('full'), { code: 'CONFIRM_TERMS_CHANGE' });
+    const full = await hotelTerms('full', confirmHotel(paidHotel));
+    assert.equal(full.agreedAmount, '101.01');
+    const half = await hotelTerms('half', confirmHotel(full));
+    assert.equal(half.agreedAmount, '50.51');
+    await financeService.setTerms(tripId, third.id, { agreedAmount: null, complimentary: true, courtesyNote: 'Sorteio' }, 'bus');
+    const courtesy = await hotelTerms('courtesy', confirmHotel(half));
+    assert.equal(courtesy.status, 'Cortesia');
+    assert.equal(courtesy.excess, '50.51');
+    assert.deepEqual(courtesy.payments, paidHotel.payments);
+    const across = await getFinance('/passengers/' + third.id + '/finance-overview');
+    assert.equal(across.summary.status, 'Cortesia');
+    assert.equal(across.bus.courtesyNote, 'Sorteio');
+    assert.equal(across.hotel.agreedAmount, '0.00');
+    assert.equal(across.hotel.totalPaid, '50.51');
+    assert.equal((await getFinance('/finance')).passengers.find(person => person.id === third.id).summary.totalPaid, '50.51');
+    await financeService.cancel(tripId, third.id, paidHotel.payments[0].id, 'hotel');
     await passengerService.move(tripId, first.id, 4);
     state = await financeService.get(tripId, first.id);
     assert.equal(state.totalPaid, '70.00'); assert.equal(state.agreedAmount, '150.00');
@@ -62,6 +122,7 @@ test('PostgreSQL preserva contratos, pagamentos, cancelamentos e movimentos', { 
     assert.equal(replacement.seatNumber, 4);
     await tripService.remove(tripId);
   } finally {
+    await new Promise(resolve => server.close(resolve));
     await sequelize.query('DELETE FROM "Payments" WHERE "passengerId" IN (SELECT id FROM "Passengers" WHERE "tripId" = :tripId)', { replacements: { tripId } });
     await sequelize.query('DELETE FROM "Trips" WHERE id = :tripId', { replacements: { tripId } });
     await sequelize.close();

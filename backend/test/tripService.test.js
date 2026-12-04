@@ -19,10 +19,10 @@ test('atualização parcial preserva semântica de omissão e null', () => {
   assert.deepEqual(validateTrip({ destination: null }), { destination: null });
   assert.deepEqual(validateTrip({ seatCapacity: 40 }), { seatCapacity: 40 });
 });
-test('criação distribui automaticamente as poltronas por piso', async () => {
+test('criação usa a capacidade e aceita campos de clientes antigos', async () => {
   const create = Trip.create;
   try {
     Trip.create = async data => data;
-    assert.deepEqual(await tripService.create({ seatCapacity: 41, busType: 'double' }), { seatCapacity: 41, busType: 'double', lowerDeckSeats: 21, upperDeckSeats: 20 });
+    assert.deepEqual(await tripService.create({ seatCapacity: 41, busType: 'double' }), { seatCapacity: 41 });
   } finally { Trip.create = create; }
 });

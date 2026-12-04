@@ -104,7 +104,7 @@ async function remove() {
         </div>
       </section>
 
-      <div class="actions toolbar"><button type="button" class="button primary" :disabled="busy" @click="open('expense')">Adicionar despesa</button></div>
+      <div v-if="!state.closedAt" class="actions toolbar"><button type="button" class="button primary" :disabled="busy" @click="open('expense')">Adicionar despesa</button></div>
 
       <section v-if="panel" class="card form editor" aria-labelledby="expense-panel-title" @keydown.esc.prevent="close">
         <h2 id="expense-panel-title" ref="heading" tabindex="-1">
@@ -166,7 +166,7 @@ async function remove() {
             <li v-for="payment in expense.history" :key="payment.id">{{ formatDate(payment.paidOn) }} · {{ brl(payment.amount) }}</li>
           </ul>
         </details>
-        <div v-if="!expense.archived" class="actions">
+        <div v-if="!expense.archived && !state.closedAt" class="actions">
           <button v-if="expense.pending" type="button" class="button primary" :disabled="busy" @click="open('payment', expense)">Registrar pagamento</button>
           <button type="button" class="button subtle" :disabled="busy" @click="open('expense', expense)">Editar</button>
           <button type="button" class="button danger-outline" :disabled="busy" @click="open('delete', expense)">Excluir</button>

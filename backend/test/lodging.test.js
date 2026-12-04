@@ -91,7 +91,7 @@ test('PostgreSQL persiste hospedagem, serializa lotação e mantém pagamentos a
       assert.equal(swapped.passengers.find(person => person.id === from.id).roomId, two.id);
       assert.equal(swapped.passengers.find(person => person.id === to.id).roomId, one.id);
       assert.equal(swapped.passengers.find(person => person.id === first.id).lodgingNotes, 'Cama baixa');
-      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), before);
+      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), { ...before, roomId: two.id });
       const edited = await lodging.saveRoom(trip.id, one.id, { capacity: 1, number: '011' });
       assert.equal(edited.rooms.find(room => room.id === one.id).label, 'Individual');
       assert.equal((await loadReport(String(trip.id), 'lodging', 'seat')).totals[1].value, 3);
@@ -113,7 +113,7 @@ test('PostgreSQL persiste hospedagem, serializa lotação e mantém pagamentos a
       assert.equal(unassigned.seatNumber, from.seatNumber);
       assert.equal(unassigned.name, from.name);
       assert.equal(removal.passengers.find(person => person.id === first.id).lodgingNotes, 'Cama baixa');
-      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), before);
+      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), { ...before, roomId: null });
       await assign(from, two.id);
       await financeService.setTerms(trip.id, from.id, { agreedAmount: '80.00', complimentary: false }, 'bus');
       const busBefore = await financeService.register(trip.id, from.id, {
@@ -126,13 +126,17 @@ test('PostgreSQL persiste hospedagem, serializa lotação e mantém pagamentos a
       const classified = await classify({ roomId: two.id, agreedAmount: '50.00', totalPaid: '25.00' });
       assert.deepEqual(classified.passengers.find(person => person.id === from.id), { ...unassigned, lodgingOptOut: true });
       const hotelAfter = await financeService.get(trip.id, from.id, 'hotel');
-      assert.equal(hotelAfter.agreedAmount, '25.00');
+      assert.equal(hotelAfter.agreedAmount, '0.00');
+      assert.equal(hotelAfter.excess, '25.00');
+      assert.equal(hotelAfter.status, 'Não utilizará hotel');
       assert.equal(hotelAfter.balance, '0.00');
       assert.deepEqual(hotelAfter.payments, before.payments);
       assert.deepEqual(await financeService.get(trip.id, from.id, 'bus'), busBefore);
-      const reverted = await lodging.updatePreferences(trip.id, from.id, { lodgingOptOut: false });
+      await assert.rejects(lodging.updatePreferences(trip.id, from.id, { lodgingOptOut: false }), { code: 'LODGING_CONFLICT' });
+      const reverted = await lodging.updatePreferences(trip.id, from.id, { lodgingOptOut: false,
+        confirmation: { roomId: null, agreedAmount: '0.00', totalPaid: '25.00' } });
       assert.deepEqual(reverted.passengers.find(person => person.id === from.id), unassigned);
-      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), hotelAfter);
+      assert.deepEqual(await financeService.get(trip.id, from.id, 'hotel'), { ...before, roomId: null });
       await passengerService.remove(trip.id, third.id);
       assert.equal((await lodging.get(trip.id)).passengers.length, 2);
     } finally {

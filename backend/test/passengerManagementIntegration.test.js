@@ -6,11 +6,11 @@ import { passengerService } from '../src/services/passengerService.js';
 import { generateLayout } from '../src/services/layoutService.js';
 
 test('PostgreSQL persiste alocação, troca, bloqueio e desfazer em 40 e 68 lugares', { skip: process.env.RUN_DB_INTEGRATION !== '1' }, async () => {
-  for (const [capacity, floors] of [[40, 1], [68, 2]]) {
-    const [rows] = await sequelize.query('INSERT INTO "Trips" (destination, "seatCapacity", "busType", "defaultPassengerAmount", "createdAt", "updatedAt") VALUES (:name, :capacity, :type, 125.50, NOW(), NOW()) RETURNING id', { replacements: { name: 'Teste de passageiros', capacity, type: floors === 2 ? 'double' : 'single' } });
+  for (const capacity of [40, 68]) {
+    const [rows] = await sequelize.query('INSERT INTO "Trips" (destination, "seatCapacity", "defaultBusAmount", "createdAt", "updatedAt") VALUES (:name, :capacity, 125.50, NOW(), NOW()) RETURNING id', { replacements: { name: 'Teste de passageiros', capacity } });
     const tripId = rows[0].id;
     try {
-      await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW())', { replacements: { tripId, layout: JSON.stringify(generateLayout(capacity, floors)) } });
+      await sequelize.query('INSERT INTO "TripBusLayouts" ("tripId", layout, "createdAt", "updatedAt") VALUES (:tripId, CAST(:layout AS jsonb), NOW(), NOW())', { replacements: { tripId, layout: JSON.stringify(generateLayout(capacity)) } });
       const first = await passengerService.create(tripId, 1, { name: 'Ana' });
       const second = await passengerService.create(tripId, capacity, { name: 'Bia' });
       await assert.rejects(passengerService.move(tripId, first.id, null), { code: 'INVALID_SEAT' });
@@ -18,7 +18,7 @@ test('PostgreSQL persiste alocação, troca, bloqueio e desfazer em 40 e 68 luga
       let persisted = await passengerService.list(tripId);
       assert.equal(persisted.find(p => p.id === first.id).seatNumber, capacity);
       assert.equal(persisted.find(p => p.id === second.id).seatNumber, 1);
-      assert.equal(Number(persisted.find(p => p.id === first.id).agreedAmount), 125.5);
+      assert.equal(Number(persisted.find(p => p.id === first.id).busAmount), 125.5);
       await passengerService.undo(tripId, exchange.moveId);
       persisted = await passengerService.list(tripId);
       assert.equal(persisted.find(p => p.id === first.id).seatNumber, 1);
